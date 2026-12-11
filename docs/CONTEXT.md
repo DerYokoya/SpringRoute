@@ -43,7 +43,7 @@ A Candidate's score on the Benchmark for the Workload's task type. It is not a m
 _Avoid_: Accuracy, confidence, intelligence
 
 **Energy index**:
-A relative indicator, `size_factor x (output_tokens + 0.1 x input_tokens)`, with size factors small = 1, medium = 10, large = 100. Only the small-to-large gap is research-backed; the medium factor and the input weight are stated assumptions. Candidates with undisclosed size have no index and are excluded from energy-first ranking. Never expressed in kWh or CO2, never presented as measured.
+A relative indicator, `size_factor x (output_tokens + 0.1 x input_tokens)`, with size factors small = 1, medium = 10, large = 100. Model classes use disclosed parameter counts: small is under 15B, medium is 15-100B inclusive, and large is over 100B. For MoE models, use active parameters only when published; otherwise size is unknown. Only the small-to-large factor gap is research-backed; the medium factor and input weight are stated assumptions. Candidates with undisclosed size have no index and are excluded from energy-first ranking. Never expressed in kWh or CO2, never presented as measured.
 _Avoid_: Energy usage, carbon, footprint, kWh
 
 ## Decision and execution
@@ -105,7 +105,7 @@ The UI must say "benchmark quality for this task type," never "quality on your d
 
 ## ADR 0002: Benchmark Evidence is precomputed and stored, not run live per request
 
-Benchmarking every Candidate on every Run would cost money and blow the latency constraint before the Selected model is even called. Evidence (quality, p95 latency, token usage, with region, timestamp and serving host) is computed ahead of time by a resumable, rate-limit-aware runner and retrieved by the agent; fresh evaluation runs only fill gaps such as a newly added model. The latency constraint applies to the Selected model's call, not the agent pipeline. Benchmark calls pin the serving host per Candidate; live runs let the gateway choose and record the host.
+Benchmarking every Candidate on every Run would cost money and blow the latency constraint before the Selected model is even called. Evidence (quality, p95 latency, token usage, with region, timestamp and serving host) is computed ahead of time by a resumable, rate-limit-aware runner and retrieved by the agent; fresh evaluation runs only fill gaps such as a newly added model. The latency constraint applies to the Selected model's call, not the agent pipeline. Benchmark calls request the intended provider with `provider.order` and record the provider actually returned. Live smoke tests confirmed Meta for `meta/muse-ember-1.1:free` and Google AI Studio for the Gemma judge after a prior 429. Live runs let the gateway choose and record the provider.
 
 **Consequences**
 Free-tier rate limits make some Candidates' benchmarks smaller; the case count is displayed next to every Quality score so unequal evidence is never compared as equal. The same stored Evidence doubles as the offline demo fallback.
