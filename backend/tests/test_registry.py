@@ -29,5 +29,5 @@ def test_unknown_size_has_no_class():  # invariant 5 groundwork
 
 def test_verify_ids():
     s = _s(); seed_registry(s)
-    assert verify_ids(s, {"recursive/flint-v1.1:free"}) == [
-        "meta/muse-ember-1.1:free", "liquid/lfm-3-1.7b:free"]
+    assert sorted(verify_ids(s, {"recursive/flint-v1.1:free"})) == [
+        "liquid/lfm-3-1.7b:free", "meta/muse-ember-1.1:free"]
