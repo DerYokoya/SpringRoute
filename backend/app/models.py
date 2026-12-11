@@ -47,7 +47,7 @@ class Model(Base):
     )
 
 
-class PriceSnapshot(Base):  # append-only
+class PriceSnapshot(Base):  # append-only; readers use the latest row per model
     __tablename__ = "price_snapshots"
     model_id: Mapped[int] = mapped_column(ForeignKey("models.id"))
     input_price_per_mtok: Mapped[Decimal | None] = mapped_column(_dec(), nullable=True)
@@ -111,8 +111,25 @@ class CaseResult(Base):
     computed_cost: Mapped[Decimal | None] = mapped_column(_dec(), nullable=True)
     provider_reported_cost: Mapped[Decimal | None] = mapped_column(_dec(), nullable=True)
     served_host: Mapped[str | None] = mapped_column(String, nullable=True)
+    judge_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    judge_model_id: Mapped[int | None] = mapped_column(ForeignKey("models.id"), nullable=True)
+    judge_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    judge_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    judge_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    judge_computed_cost: Mapped[Decimal | None] = mapped_column(_dec(), nullable=True)
+    judge_provider_reported_cost: Mapped[Decimal | None] = mapped_column(_dec(), nullable=True)
+    judge_served_host: Mapped[str | None] = mapped_column(String, nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    __table_args__ = (Index("ix_case_results_run_outcome", "evaluation_run_id", "outcome"),)
+    __table_args__ = (
+        Index("ix_case_results_run_outcome", "evaluation_run_id", "outcome"),
+        Index(
+            "uq_case_result_attempt",
+            "evaluation_run_id",
+            "case_id",
+            "attempt_number",
+            unique=True,
+        ),
+    )
 
 
 class EvidenceSummary(Base):  # derived; rebuilt, never hand-edited
