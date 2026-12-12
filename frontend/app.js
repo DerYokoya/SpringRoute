@@ -3,7 +3,10 @@
  * URL params:
  *   ?run=run_N   load a real run from the API (default API: http://localhost:8000)
  *   ?api=URL     override API base
- *   ?new=1       show the setup form (&model=m_N pre-selects one model)
+ *   ?new=1       show the setup form (&model=m_N pre-selects one model,
+ *                &from=run_N pre-fills limits and preference from an earlier run)
+ *   ?demo=KIND   preview a state without a backend: infeasible, failed,
+ *                retry, empty, running, lost
  *   no params    shows a demo report matching the greenhouse-floor design
  */
 
@@ -55,6 +58,94 @@ function shortName(name) {
   return String(name || "").replace(/\s+(Instruct|it|Chat)$/i, "");
 }
 
+/* ---------- API access: timeouts and readable errors (T20) ---------- */
+
+const API_TIMEOUT_MS = 15000;
+
+class ApiError extends Error {
+  constructor(kind, message, extra = {}) {
+    super(message);
+    this.kind = kind;                   // "timeout" | "network" | "http"
+    this.status = extra.status ?? null;
+    this.code = extra.code ?? null;     // error envelope code, e.g. "rate_limited"
+    this.details = extra.details ?? null;
+  }
+}
+
+async function apiFetch(path, opts = {}, timeoutMs = API_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(API + path, { ...opts, signal: ctl.signal });
+    let body = null;
+    try { body = await res.json(); } catch (e) { if (e && e.name === "AbortError") throw e; }
+    if (!res.ok) {
+      const env = (body && body.error) || {};
+      throw new ApiError("http", env.message || `The server answered HTTP ${res.status}.`,
+        { status: res.status, code: env.code, details: env.details });
+    }
+    return body;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    if (e && e.name === "AbortError") throw new ApiError("timeout", "The server took too long to answer.");
+    throw new ApiError("network", "Could not reach the server.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function friendlyApiError(err) {
+  if (err.kind === "timeout") {
+    return { title: "The server is not answering.", text: `No reply within ${API_TIMEOUT_MS / 1000} s. It may be busy or still starting. Try again in a moment.` };
+  }
+  if (err.kind === "network") {
+    return { title: "Cannot reach the API.", text: `Nothing answered at ${API}. Start the backend (uvicorn) or pass ?api=… in the URL.` };
+  }
+  switch (err.code) {
+    case "rate_limited":
+      return { title: "Too many runs.", text: "This demo limits how many runs one visitor can start per hour. Wait a while, then try again." };
+    case "task_unsupported":
+      return { title: "That task type is not supported yet.", text: err.message };
+    case "internal":
+      return { title: "Something went wrong on the server.", text: "Your run was not started. Try again; if it keeps happening, the server log has the details." };
+    case "not_found":
+      return { title: "Not found.", text: err.message };
+    default:
+      return { title: `Request failed (HTTP ${err.status ?? "?"}).`, text: err.message };
+  }
+}
+
+/* ---------- notices, empty states, wiring ---------- */
+
+function noticeHtml({ tone = "bad", title = "", text = "", actions = [] }) {
+  const btns = actions.map((a) =>
+    `<button type="button" class="btn${a.primary ? " primary" : ""}" data-act="${esc(a.id)}">${esc(a.label)}</button>`).join("");
+  return `<div class="banner ${tone}" role="${tone === "bad" ? "alert" : "status"}">${title ? `<b>${esc(title)}</b> ` : ""}${esc(text)}${btns ? `<div class="banner-actions">${btns}</div>` : ""}</div>`;
+}
+
+function emptyStateHtml({ title, text, actions = [] }) {
+  const btns = actions.map((a) =>
+    `<button type="button" class="btn${a.primary ? " primary" : ""}" data-act="${esc(a.id)}">${esc(a.label)}</button>`).join("");
+  return `<div class="empty-state"><p class="p-head">${esc(title)}</p><p class="p-desc">${esc(text)}</p>${btns ? `<div class="banner-actions">${btns}</div>` : ""}</div>`;
+}
+
+function wire(root, handlers) {
+  for (const el of root.querySelectorAll("[data-act]")) {
+    const fn = handlers[el.dataset.act];
+    if (fn) el.onclick = fn;
+  }
+}
+
+/* What each non-success execution outcome means, in plain words. */
+const FAIL_CAUSE = {
+  unavailable_rate_limit: { tile: "Rate limited", text: "the provider rate limited the request (HTTP 429)" },
+  unavailable_call_error: { tile: "No answer", text: "the provider timed out or returned an error" },
+  hard_failure: { tile: "Bad output", text: "the model rejected the request or returned no usable text" },
+};
+function failCause(outcome) {
+  return FAIL_CAUSE[outcome] || { tile: "Failed", text: "the call failed" };
+}
+
 /* ---------- lookups ---------- */
 
 let MODELS = {};   // m_N -> /models row
@@ -63,8 +154,8 @@ let CASES = {};    // task_type -> benchmark case_count
 async function loadLookups() {
   try {
     const [m, b] = await Promise.all([
-      fetch(API + "/models").then((r) => r.json()),
-      fetch(API + "/benchmarks").then((r) => r.json()),
+      apiFetch("/models"),
+      apiFetch("/benchmarks"),
     ]);
     for (const row of m.models || []) MODELS[row.id] = row;
     for (const t of b.task_types || []) {
@@ -283,7 +374,7 @@ function runnerSub(d, report) {
 function copySummary(report) {
   const lines = [];
   lines.push(`SpringRoute ${report.run_id} — ${(report.request || {}).task_type}, ${report.outcome}`);
-  lines.push(report.explanation || "");
+  lines.push(explanationText(report));
   for (const d of report.decisions || []) {
     lines.push(`- ${d.display_name || d.model_id}: ${d.eligible ? "rank " + d.rank : "excluded (" + (d.exclusion_reasons || []).join(", ") + ")"}, quality ${fmtQuality(d.quality_score)}, p95 ${fmtSecs(d.p95_latency_ms)}, ~${fmtMoney(d.estimated_cost_per_request)}/req`);
   }
@@ -291,6 +382,153 @@ function copySummary(report) {
     const b = $("#copyBtn");
     if (b) { b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy summary"), 1500); }
   });
+}
+
+/* ---------- failure, infeasible and notice helpers (T20) ---------- */
+
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+function nameFromReport(report, id) {
+  const d = (report.decisions || []).find((x) => x.model_id === id);
+  return shortName((d && d.display_name) || id || "the next model");
+}
+
+function sampleTilesHtml(executions, samples, { running = true } = {}) {
+  const bySample = new Map();
+  for (const e of executions) {
+    const cur = bySample.get(e.sample_index);
+    if (!cur || e.attempt > cur.attempt) bySample.set(e.sample_index, e);
+  }
+  const doneCount = new Set(executions.map((e) => e.sample_index)).size;
+  let tiles = "";
+  for (let i = 0; i < Math.max(samples, 5); i++) {
+    const e = bySample.get(i);
+    let cls = "waiting", val = running ? "Waiting" : "Not run", extra = "";
+    if (e) {
+      if (e.outcome === "success") { cls = "done"; val = fmtSecs(e.latency_ms); }
+      else { cls = "failed"; val = failCause(e.outcome).tile; }
+    } else if (running && i === doneCount && samples > 0) {
+      cls = "running"; val = "Running";
+      extra = `<span class="s-bars"><i></i><i></i></span>`;
+    }
+    tiles += `<div class="sample ${cls}"><span class="s-num">${i + 1}</span>${extra}<span class="s-val">${esc(val)}</span></div>`;
+  }
+  return tiles;
+}
+
+/* Plain-language account of a failed run, built only from what the report holds. */
+function failureSummary(report) {
+  const executions = report.executions || [];
+  const n = report.sample_count || 0;
+  const bad = executions.filter((e) => e.outcome !== "success");
+  const okCount = new Set(executions.filter((e) => e.outcome === "success").map((e) => e.sample_index)).size;
+  if (!executions.length) {
+    return { title: "Run failed.", text: "The agent stopped before any sample ran, so there is no output. This is usually a one-off server problem; starting the run again normally fixes it." };
+  }
+  if (!bad.length) {
+    return { title: "Run failed.", text: `All ${okCount} samples answered, but the run stopped before the report was complete. Run it again to get a full report.` };
+  }
+  const first = bad[0];
+  const retry = report.retry || {};
+  let text = `Sample ${first.sample_index + 1} failed on ${nameFromReport(report, first.model_id)}: ${failCause(first.outcome).text}.`;
+  const second = retry.used ? bad.find((e) => e.attempt === 2) : null;
+  if (second) {
+    text += ` The single retry on ${nameFromReport(report, second.model_id)} failed too: ${failCause(second.outcome).text}.`;
+  } else if (!retry.used) {
+    text += " No retry was possible because no other candidate passed your limits.";
+  }
+  text += ` ${okCount} of ${n || "?"} samples completed. Your limits were not relaxed to find another model.`;
+  if (bad.some((e) => e.outcome === "unavailable_rate_limit")) {
+    text += " Free models share tight provider limits; wait a minute, or run again with paid models only.";
+  }
+  return { title: "Run failed.", text };
+}
+
+function explanationText(report) {
+  if (report.outcome === "failed") {
+    const f = failureSummary(report);
+    return `${f.title} ${f.text}`;
+  }
+  return report.explanation || "";
+}
+
+/* Per-limit breakdown for an infeasible run, with the closest miss on each. */
+function infeasibleDetailHtml(report) {
+  const decisions = report.decisions || [];
+  const c = (report.request || {}).constraints || {};
+  const total = decisions.length;
+  const withReason = (r) => decisions.filter((d) => (d.exclusion_reasons || []).includes(r));
+  const closest = (list, key, dir) =>
+    list.filter((d) => d[key] != null).sort((a, b) => dir * (a[key] - b[key]))[0];
+  const nm = (d) => shortName(d.display_name || d.model_id);
+  const rows = [];
+
+  const q = withReason("quality_below_min");
+  if (q.length) {
+    const b = closest(q, "quality_score", -1);
+    rows.push(["Quality", `${q.length} of ${total} scored below your ${Number(c.min_quality).toFixed(2)}.${b ? ` Closest: ${nm(b)} at ${fmtQuality(b.quality_score)}.` : ""}`]);
+  }
+  const co = withReason("cost_above_max");
+  if (co.length) {
+    const b = closest(co, "estimated_cost_per_request", 1);
+    rows.push(["Cost", `${co.length} of ${total} cost more than your ${fmtMoney(c.max_cost_per_request)} per request.${b ? ` Cheapest of those: ${nm(b)} at about ${fmtMoney(b.estimated_cost_per_request)}.` : ""}`]);
+  }
+  const la = withReason("latency_above_max");
+  if (la.length) {
+    const b = closest(la, "p95_latency_ms", 1);
+    rows.push(["Latency", `${la.length} of ${total} were slower than your ${fmtSecs(c.max_latency_ms)} p95 limit.${b ? ` Fastest of those: ${nm(b)} at ${fmtSecs(b.p95_latency_ms)}.` : ""}`]);
+  }
+  const ev = withReason("missing_evidence");
+  if (ev.length) rows.push(["Evidence", `${ev.length} have no benchmark scores for this task type, so the agent cannot show they meet your limits.`]);
+  const pr = withReason("price_unknown");
+  if (pr.length) rows.push(["Price", `${pr.length} have no price data, so their cost cannot be checked.`]);
+  const al = withReason("not_allow_listed");
+  if (al.length) rows.push(["Allow-list", `${al.length} are outside your allow-list.`]);
+  const tu = withReason("task_unsupported");
+  if (tu.length) rows.push(["Task", `${tu.length} do not support this task type.`]);
+  const en = withReason("energy_index_unavailable");
+  if (en.length) rows.push(["Energy", `${en.length} have no energy index, which energy-first ranking needs.`]);
+
+  if (!rows.length) return "";
+  return `
+    <section class="card blockers-card" style="margin-top:26px">
+      <h2 class="exec-title">What blocked each limit</h2>
+      <ul class="blockers">${rows.map(([k, t]) => `<li><b>${esc(k)}</b> ${esc(t)}</li>`).join("")}</ul>
+      <p class="exec-note">The agent never loosens a limit for you. Change one yourself and run again. A model that is closest on one limit can still miss another.</p>
+    </section>`;
+}
+
+const WARN_KIND_TEXT = {
+  low_judge_score: "the output check scored the answer low",
+  check_unavailable: "the output check could not run",
+  cost_mismatch: "the computed cost differs from the provider-reported cost",
+  latency_above_max: "this call was slower than your latency limit",
+  cost_above_max: "this call cost more than your cost limit",
+};
+
+/* Retry and warning notices for a finished run. Neither changes the outcome. */
+function noticesHtml(report) {
+  const out = [];
+  const retry = report.retry || {};
+  if (retry.used) {
+    const second = (report.executions || []).find((e) => e.attempt === 2);
+    out.push(noticeHtml({
+      tone: "warn",
+      title: "One retry used.",
+      text: `${cap(failCause(retry.trigger).text)}, so the agent made its one allowed retry.${second ? ` Sample ${second.sample_index + 1} onward ran on ${nameFromReport(report, retry.model_id)}.` : ""}`,
+    }));
+  }
+  const warns = report.warnings || [];
+  if (warns.length) {
+    const shown = warns.slice(0, 3).map((w) => `Sample ${w.sample_index + 1}: ${WARN_KIND_TEXT[w.kind] || w.message}.`);
+    const more = warns.length > 3 ? ` And ${warns.length - 3} more.` : "";
+    out.push(noticeHtml({
+      tone: "warn",
+      title: `${warns.length} warning${warns.length > 1 ? "s" : ""}.`,
+      text: `${shown.join(" ")}${more} Warnings never change the outcome.`,
+    }));
+  }
+  return out.join("");
 }
 
 /* ---------- finished report ---------- */
@@ -316,9 +554,20 @@ function renderReport(report) {
   let html = "";
 
   if (outcome === "infeasible") {
-    html += `<div class="banner bad"><b>Infeasible.</b> ${esc(report.explanation || "No candidate satisfied every hard constraint.")}</div>`;
+    html += noticeHtml({
+      tone: "bad",
+      title: "Infeasible.",
+      text: report.explanation || "No candidate satisfied every hard constraint, so nothing was run.",
+      actions: [{ id: "editRun", label: "Edit limits and run again", primary: true }, { id: "newRun", label: "New run" }],
+    });
   } else if (outcome === "failed") {
-    html += `<div class="banner bad"><b>Run failed.</b> ${esc(report.explanation || "")}</div>`;
+    const f = failureSummary(report);
+    html += noticeHtml({
+      tone: "bad",
+      title: f.title,
+      text: f.text,
+      actions: [{ id: "editRun", label: "Run again", primary: true }, { id: "newRun", label: "New run" }],
+    });
   }
 
   html += `
@@ -332,6 +581,29 @@ function renderReport(report) {
         <button class="btn primary" id="newRunBtn">New run</button>
       </div>
     </div>`;
+
+  if (!decisions.length) {
+    html += emptyStateHtml({
+      title: "No candidates were evaluated",
+      text: "The registry returned no models for this run, so there is nothing to compare. Check that models are enabled and seeded on the server, then start a new run.",
+      actions: [{ id: "newRun", label: "New run", primary: true }],
+    });
+    $("#app").innerHTML = html;
+    wire($("#app"), { newRun: () => { location.search = "?new=1"; } });
+    return;
+  }
+
+  if (outcome === "failed" && executions.length) {
+    const firstModel = nameFromReport(report, executions[0].model_id);
+    html += `
+      <section class="card exec-card failed-card" style="margin-top:26px">
+        <h2 class="exec-title">${esc(firstModel)}</h2>
+        <p class="rc-sub">Sample results when the run stopped. “Not run” samples were never sent.</p>
+        <div class="samples">${sampleTilesHtml(executions, nSamples, { running: false })}</div>
+      </section>`;
+  }
+
+  if (outcome === "completed") html += noticesHtml(report);
 
   if (selected && outcome === "completed") {
     const selExec = executions.filter((e) => e.model_id === selected.model_id && e.attempt === 1);
@@ -366,7 +638,12 @@ function renderReport(report) {
         </div>
       </section>`;
   } else if (outcome === "infeasible") {
-    html += `<section class="card" style="margin-top:26px"><p class="exec-note" style="margin:0">${decisions.length} candidates were evaluated and all were excluded. The limits were not relaxed.</p></section>`;
+    html += infeasibleDetailHtml(report);
+  } else if (outcome === "completed") {
+    html += emptyStateHtml({
+      title: "No model was selected",
+      text: "The run is marked complete but no candidate is recorded as selected. The candidate list below still shows what was evaluated.",
+    });
   }
 
   // runner-ups
@@ -421,9 +698,55 @@ function renderReport(report) {
   if (newBtn) newBtn.onclick = () => { location.search = "?new=1"; };
   const useBtn = $("#useBtn");
   if (useBtn && selected) useBtn.onclick = () => { location.search = "?new=1&model=" + encodeURIComponent(selected.model_id); };
+  wire($("#app"), {
+    newRun: () => { location.search = "?new=1"; },
+    editRun: () => { location.search = "?new=1&from=" + encodeURIComponent(report.run_id); },
+  });
 }
 
 /* ---------- live (running) view ---------- */
+
+const LIVE = { startedAt: Date.now(), pollFailures: 0 };
+const STALLED_AFTER_MS = 120000;
+const QUEUED_AFTER_MS = 20000;
+
+function latestLineHtml(m) {
+  return `<b>${m.step === "error" ? "Error" : "Latest"}${m.time ? ", " + esc(m.time) : ""}:</b> ${esc(m.text)}`;
+}
+
+function liveNoticesHtml(report) {
+  const out = [];
+  const waited = Date.now() - LIVE.startedAt;
+  if (LIVE.pollFailures >= 2) {
+    out.push(noticeHtml({
+      tone: "warn",
+      title: "Lost contact with the server.",
+      text: "Retrying every few seconds. The run keeps going on the server, so nothing is lost.",
+    }));
+  }
+  if (report.status === "queued" && waited > QUEUED_AFTER_MS) {
+    out.push(noticeHtml({
+      tone: "warn",
+      title: "Still queued.",
+      text: "The server has not started this run yet. If it stays here, the server may be restarting or in offline mode, where live runs are switched off.",
+    }));
+  } else if (waited > STALLED_AFTER_MS) {
+    out.push(noticeHtml({
+      tone: "warn",
+      title: "Taking longer than usual.",
+      text: "Slow or rate-limited providers can delay a run. It stops on its own after a failure, and this link shows the result whenever you come back.",
+    }));
+  }
+  const retry = report.retry || {};
+  if (retry.used) {
+    out.push(noticeHtml({
+      tone: "warn",
+      title: "Retrying.",
+      text: `${cap(failCause(retry.trigger).text)}. The remaining samples moved to ${nameFromReport(report, retry.model_id)}, the one retry this run is allowed.`,
+    }));
+  }
+  return out.join("");
+}
 
 function renderLive(report, latestMsg) {
   const req = report.request || {};
@@ -442,38 +765,22 @@ function renderLive(report, latestMsg) {
   const lim = limitsText(c);
   const runningModel = selected ? shortName(selected.display_name || selected.model_id) : "candidates";
 
-  const bySample = new Map();
-  for (const e of executions) {
-    const cur = bySample.get(e.sample_index);
-    if (!cur || e.attempt > cur.attempt) bySample.set(e.sample_index, e);
-  }
-  let tiles = "";
-  for (let i = 0; i < Math.max(samples, 5); i++) {
-    const e = bySample.get(i);
-    let cls = "waiting", val = "Waiting", extra = "";
-    if (e) {
-      if (e.outcome === "success") { cls = "done"; val = fmtSecs(e.latency_ms); }
-      else if (e.outcome && e.outcome.startsWith("unavailable")) { cls = "failed"; val = "Unavailable"; }
-      else { cls = "failed"; val = "Failed"; }
-    } else if (i === doneCount && samples > 0) {
-      cls = "running"; val = "Running";
-      extra = `<span class="s-bars"><i></i><i></i></span>`;
-    }
-    tiles += `<div class="sample ${cls}"><span class="s-num">${i + 1}</span>${extra}<span class="s-val">${esc(val)}</span></div>`;
-  }
+  const tiles = sampleTilesHtml(executions, samples);
 
   const others = eligible.filter((d) => d !== selected);
 
+  const queued = report.status === "queued";
   let html = `
-    <h1 class="page-title">Running your ${samples || "sample"} sample chats on ${esc(runningModel)}</h1>
-    <p class="subtitle">${doneCount} of ${samples || "?"} answered. Next: check the output, compare with your baseline, write the report.</p>
+    <h1 class="page-title">${queued ? "Queued: " : ""}Running your ${samples || "sample"} sample chats on ${esc(runningModel)}</h1>
+    <p class="subtitle">${queued ? "Waiting for the server to start this run." : `${doneCount} of ${samples || "?"} answered. Next: check the output, compare with your baseline, write the report.`}</p>
     <p class="limits-line">Your limits${lim ? ": " + esc(lim) : ""}${PREF_LABEL[req.preference] ? ", " + PREF_LABEL[req.preference] : ""}.</p>
+    ${liveNoticesHtml(report)}
 
     <section class="card exec-card">
-      <h2 style="font-family:var(--disp);font-size:24px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;margin:0">${esc(selected ? (selected.display_name || selected.model_id) : "Evaluating candidates…")}</h2>
+      <h2 class="exec-title">${esc(selected ? (selected.display_name || selected.model_id) : "Evaluating candidates…")}</h2>
       <p class="rc-sub" style="margin-top:4px">${selected ? esc(pickNote(selected, report, latestMsg)) : "The agent is filtering candidates against your hard constraints."}</p>
       <div class="samples">${tiles}</div>
-      ${latestMsg ? `<p class="latest-line"><b>Latest${latestMsg.time ? ", " + esc(latestMsg.time) : ""}:</b> ${esc(latestMsg.text)}</p>` : ""}
+      ${latestMsg ? `<p class="latest-line${latestMsg.step === "error" ? " err" : ""}">${latestLineHtml(latestMsg)}</p>` : ""}
     </section>`;
 
   for (const d of others) {
@@ -501,40 +808,75 @@ function renderLive(report, latestMsg) {
 /* ---------- data loading ---------- */
 
 async function fetchReport(id) {
-  const r = await fetch(`${API}/runs/${encodeURIComponent(id)}`);
-  if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error?.message || `HTTP ${r.status}`);
-  return r.json();
+  return apiFetch(`/runs/${encodeURIComponent(id)}`);
+}
+
+function showRunLoadError(id, err) {
+  let n;
+  if (err.status === 404) {
+    n = {
+      title: "Run not found.",
+      text: `There is no run called ${id}. The link may be mistyped, or the server's database was reset since it was created.`,
+      actions: [{ id: "newRun", label: "New run", primary: true }],
+    };
+  } else {
+    const f = friendlyApiError(err);
+    n = {
+      title: f.title,
+      text: f.text,
+      actions: [{ id: "reload", label: "Try again", primary: true }, { id: "newRun", label: "New run" }],
+    };
+  }
+  $("#app").innerHTML = noticeHtml({ tone: "bad", ...n });
+  wire($("#app"), {
+    newRun: () => { location.search = "?new=1"; },
+    reload: () => location.reload(),
+  });
+  setRunMeta(id, "failed");
 }
 
 async function loadRun(id) {
   await loadLookups();
+  LIVE.startedAt = Date.now();
+  LIVE.pollFailures = 0;
+  let report;
   try {
-    const report = await fetchReport(id);
-    if (report.status === "done") {
-      renderReport(report);
-      return;
-    }
-    let latest = null;
-    tailStream(id, (msg) => {
-      latest = msg;
-      const el = $(".latest-line");
-      if (el) el.innerHTML = `<b>Latest${msg.time ? ", " + esc(msg.time) : ""}:</b> ${esc(msg.text)}`;
-      else renderLive(report, msg);
-    });
-    const poll = async () => {
-      try {
-        const rep = await fetchReport(id);
-        if (rep.status === "done") { renderReport(rep); return; }
-        renderLive(rep, latest);
-        setTimeout(poll, 2500);
-      } catch { setTimeout(poll, 4000); }
-    };
-    renderLive(report, latest);
-    poll();
+    report = await fetchReport(id);
   } catch (err) {
-    $("#app").innerHTML = `<div class="banner bad">Could not load ${esc(id)}: ${esc(err.message)}.<br><br><button class="btn" onclick="location.search='?new=1'">New run</button></div>`;
-    setRunMeta(id, "failed");
+    showRunLoadError(id, err);
+    return;
   }
+  if (report.status === "done") {
+    renderReport(report);
+    return;
+  }
+  let latest = null;
+  let lastReport = report;
+  tailStream(id, (msg) => {
+    latest = msg;
+    const el = $(".latest-line");
+    if (el) {
+      el.className = "latest-line" + (msg.step === "error" ? " err" : "");
+      el.innerHTML = latestLineHtml(msg);
+    } else renderLive(lastReport, msg);
+  });
+  const poll = async () => {
+    try {
+      const rep = await fetchReport(id);
+      LIVE.pollFailures = 0;
+      if (rep.status === "done") { renderReport(rep); return; }
+      lastReport = rep;
+      renderLive(rep, latest);
+      setTimeout(poll, 2500);
+    } catch (err) {
+      if (err.status === 404) { showRunLoadError(id, err); return; }
+      LIVE.pollFailures += 1;
+      renderLive(lastReport, latest);
+      setTimeout(poll, 4000);
+    }
+  };
+  renderLive(report, latest);
+  poll();
 }
 
 async function tailStream(id, onMsg) {
@@ -556,7 +898,7 @@ async function tailStream(id, onMsg) {
           else if (line.startsWith("data:") && event === "step") {
             try {
               const d = JSON.parse(line.slice(5));
-              onMsg({ text: d.message, time: fmtClock(d.timestamp) });
+              onMsg({ text: d.message, time: fmtClock(d.timestamp), step: d.step });
             } catch {}
           }
         }
@@ -568,94 +910,317 @@ async function tailStream(id, onMsg) {
 
 /* ---------- setup form ---------- */
 
+// Server field paths (error.details.field) -> form control names.
+const SERVER_FIELD = {
+  task_type: "task_type",
+  workload_template: "workload_template",
+  sample_inputs: "samples",
+  "constraints.min_quality": "min_quality",
+  "constraints.max_cost_per_request": "max_cost",
+  "constraints.max_latency_ms": "max_latency",
+  preference: "preference",
+  allow_list: "allow",
+};
+const AVAIL_LABEL = {
+  rate_limited: "rate limited when tested",
+  call_error: "errors when tested",
+};
+const AVAIL_TITLE = {
+  rate_limited: "Recent benchmark calls to this model were rate limited, so its evidence may be thin.",
+  call_error: "Recent benchmark calls to this model failed, so its evidence may be thin.",
+};
+const REQ_KEY = (runId) => "springroute:req:" + runId;
+
+function rememberRequest(runId, payload) {
+  try {
+    sessionStorage.setItem(REQ_KEY(runId), JSON.stringify({
+      workload_template: payload.workload_template,
+      sample_inputs: payload.sample_inputs,
+    }));
+  } catch { /* storage can be unavailable; prefill then covers limits only */ }
+}
+
+async function loadPrefill(runId) {
+  const out = {};
+  try {
+    const r = (await fetchReport(runId)).request || {};
+    out.task_type = r.task_type;
+    out.constraints = r.constraints || {};
+    out.preference = r.preference;
+    out.allow_list = r.allow_list;
+    out.found = true;
+  } catch { /* fall through: the form just opens blank */ }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(REQ_KEY(runId)) || "null");
+    if (saved) {
+      out.workload_template = saved.workload_template;
+      out.sample_inputs = saved.sample_inputs;
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+function setupFieldEl(f, name) {
+  return f.querySelector(`[data-field="${name}"]`);
+}
+function clearFieldError(f, name) {
+  const box = f.querySelector(`[data-error-for="${name}"]`);
+  if (box) { box.textContent = ""; box.classList.add("hidden"); }
+  const el = setupFieldEl(f, name);
+  if (el) el.removeAttribute("aria-invalid");
+}
+function setFieldError(f, name, msg) {
+  const box = f.querySelector(`[data-error-for="${name}"]`);
+  if (box) { box.textContent = msg; box.classList.remove("hidden"); }
+  const el = setupFieldEl(f, name);
+  if (el) el.setAttribute("aria-invalid", "true");
+}
+function clearAllFieldErrors(f) {
+  for (const box of f.querySelectorAll("[data-error-for]")) clearFieldError(f, box.dataset.errorFor);
+}
+
+function parseSamples(text) {
+  return text.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+/* Reads the form. Returns { payload, errors } where errors maps control name -> message. */
+function readSetupForm(f, models) {
+  const errors = {};
+  const samples = parseSamples(f.elements.samples.value);
+
+  if (!f.elements.task_type.value) errors.task_type = "Pick a task type.";
+  if (!f.elements.workload_template.value.trim()) {
+    errors.workload_template = "Write the prompt to run on each sample. Put {{input}} where the sample goes.";
+  }
+  if (samples.length < 5) {
+    errors.samples = `Add at least 5 sample inputs, one per line. You have ${samples.length}.`;
+  } else if (samples.length > 10) {
+    errors.samples = `Use at most 10 sample inputs. You have ${samples.length}; remove ${samples.length - 10}.`;
+  }
+
+  const readNum = (el, label, check) => {
+    if (el.validity && el.validity.badInput) { errors[el.name] = `${label} must be a number.`; return null; }
+    if (el.value.trim() === "") return null;
+    const v = Number(el.value);
+    const msg = Number.isFinite(v) ? check(v) : "must be a number.";
+    if (msg) { errors[el.name] = msg.startsWith("must") ? `${label} ${msg}` : msg; return null; }
+    return v;
+  };
+  const min_quality = readNum(f.elements.min_quality, "Min quality", (v) =>
+    v < 0 || v > 1
+      ? (v > 1 && v <= 100 ? "That looks like a percentage. Type 0.80 for 80%." : "Enter a value from 0 to 1, for example 0.80 for 80%.")
+      : null);
+  const max_cost_per_request = readNum(f.elements.max_cost, "Max cost", (v) =>
+    v < 0 ? "Enter 0 or more, in dollars per request, for example 0.0005." : null);
+  const max_latency_ms = readNum(f.elements.max_latency, "Max latency", (v) =>
+    v < 0 || !Number.isInteger(v) ? "Enter whole milliseconds, 0 or more, for example 5000." : null);
+
+  const allow = [...f.querySelectorAll('input[name="allow"]:checked')].map((i) => i.value);
+  if (!allow.length) errors.allow = "Pick at least one model. With none ticked, the agent has nothing to choose from.";
+
+  return {
+    errors,
+    payload: {
+      task_type: f.elements.task_type.value,
+      workload_template: f.elements.workload_template.value,
+      sample_inputs: samples,
+      constraints: { min_quality, max_cost_per_request, max_latency_ms },
+      preference: f.elements.preference.value,
+      allow_list: allow.length === models.length ? null : allow,
+    },
+  };
+}
+
 async function showSetup() {
   setRunMeta("new run", "");
   $("#app").innerHTML = `<div class="loading">Loading models…</div>`;
   let models = [], taskTypes = [];
   try {
-    const [m, b] = await Promise.all([
-      fetch(API + "/models").then((r) => r.json()),
-      fetch(API + "/benchmarks").then((r) => r.json()),
-    ]);
+    const [m, b] = await Promise.all([apiFetch("/models"), apiFetch("/benchmarks")]);
     models = (m.models || []).filter((x) => x.enabled);
     taskTypes = (b.task_types || []).filter((t) => t.supported).map((t) => t.name);
-  } catch {
-    $("#app").innerHTML = `<div class="banner bad">Cannot reach the API at ${esc(API)}. Start the backend (uvicorn) or pass ?api=…</div>`;
+  } catch (err) {
+    const fe = friendlyApiError(err);
+    $("#app").innerHTML = noticeHtml({
+      tone: "bad", title: fe.title, text: fe.text,
+      actions: [{ id: "reload", label: "Try again", primary: true }],
+    });
+    wire($("#app"), { reload: () => location.reload() });
     return;
   }
 
+  if (!models.length || !taskTypes.length) {
+    $("#app").innerHTML = `
+      <h1 class="page-title">New run</h1>
+      ${emptyStateHtml({
+        title: !models.length ? "No models are available" : "No task types are available",
+        text: !models.length
+          ? "The registry has no enabled models, so the agent has nothing to choose from. Seed or enable models on the server, then reload."
+          : "No task type has a benchmark yet, so there is no stored evidence to decide with. Run the benchmarks on the server, then reload.",
+        actions: [{ id: "reload", label: "Reload", primary: true }],
+      })}`;
+    wire($("#app"), { reload: () => location.reload() });
+    return;
+  }
+
+  const fromId = params.get("from");
+  const prefill = fromId ? await loadPrefill(fromId) : null;
   const preset = params.get("model");
+  const checkedIds = prefill && prefill.found
+    ? (prefill.allow_list ? new Set(prefill.allow_list) : null)
+    : (preset ? new Set([preset]) : null);
+
   const taskOptions = taskTypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
-  const modelChecks = models.map((m) => `
-    <label><input type="checkbox" name="allow" value="${esc(m.id)}" ${preset ? (m.id === preset ? "checked" : "") : "checked"}>
-      ${esc(m.display_name)}<span class="meta">${esc(SIZE_LABEL[m.size_class] || "")} · ${m.is_free ? "free" : "paid"}</span>
-    </label>`).join("");
+  const modelChecks = models.map((m) => {
+    const av = m.availability && AVAIL_LABEL[m.availability.state];
+    const meta = [SIZE_LABEL[m.size_class] || (m.size_known === false ? "Size unknown" : ""), m.is_free ? "free" : "paid", av]
+      .filter(Boolean).join(" · ");
+    const title = av ? ` title="${esc(AVAIL_TITLE[m.availability.state])}"` : "";
+    return `
+    <label${title}><input type="checkbox" name="allow" value="${esc(m.id)}" ${!checkedIds || checkedIds.has(m.id) ? "checked" : ""}>
+      ${esc(m.display_name)}<span class="meta">${esc(meta)}</span>
+    </label>`;
+  }).join("");
+
+  const err = (name) => `<span class="field-error hidden" id="err-${name}" data-error-for="${name}"></span>`;
 
   $("#app").innerHTML = `
     <h1 class="page-title">New run</h1>
     <p class="subtitle">Define a workload, set hard limits, and let the agent pick the smallest suitable model.</p>
-    <form class="setup card" id="runForm" style="margin-top:24px;padding:22px 24px">
+    ${prefill ? `<p class="field-hint" style="margin-top:14px">${prefill.found
+      ? `Pre-filled from ${esc(fromId)}. Change a limit and run again.${prefill.sample_inputs ? "" : " Its sample inputs were not kept in this browser, so paste them again."}`
+      : `Could not load ${esc(fromId)} to pre-fill the form.`}</p>` : ""}
+    <form class="setup card" id="runForm" novalidate style="margin-top:24px;padding:22px 24px">
       <label>Task type
-        <select name="task_type" required>${taskOptions}</select>
+        <select name="task_type" data-field="task_type" aria-describedby="err-task_type">${taskOptions}</select>
+        ${err("task_type")}
       </label>
       <label>Workload template
-        <textarea name="workload_template" required placeholder="Summarize this support conversation in 3 bullet points:&#10;{{input}}">Summarize this support conversation in 3 bullet points:
+        <textarea name="workload_template" data-field="workload_template" aria-describedby="err-workload_template hint-template" placeholder="Summarize this support conversation in 3 bullet points:&#10;{{input}}">Summarize this support conversation in 3 bullet points:
 {{input}}</textarea>
+        <span class="field-hint hidden" id="hint-template"></span>
+        ${err("workload_template")}
       </label>
       <label>Sample inputs (one per line, 5–10)
-        <textarea name="samples" required placeholder="Paste 5–10 sample inputs, one per line"></textarea>
+        <textarea name="samples" data-field="samples" aria-describedby="err-samples hint-samples" placeholder="Paste 5–10 sample inputs, one per line"></textarea>
+        <span class="field-hint" id="hint-samples">0 samples. Need 5–10.</span>
+        ${err("samples")}
       </label>
       <div class="constraint-grid">
-        <label>Min quality (0–1)<input type="number" name="min_quality" min="0" max="1" step="0.01" placeholder="0.80"></label>
-        <label>Max cost / request ($)<input type="number" name="max_cost" min="0" step="0.0001" placeholder="0.0005"></label>
-        <label>Max latency (ms)<input type="number" name="max_latency" min="0" step="100" placeholder="5000"></label>
+        <label>Min quality (0–1)<input type="number" name="min_quality" data-field="min_quality" aria-describedby="err-min_quality" min="0" max="1" step="0.01" placeholder="0.80">${err("min_quality")}</label>
+        <label>Max cost / request ($)<input type="number" name="max_cost" data-field="max_cost" aria-describedby="err-max_cost" min="0" step="0.0001" placeholder="0.0005">${err("max_cost")}</label>
+        <label>Max latency (ms)<input type="number" name="max_latency" data-field="max_latency" aria-describedby="err-max_latency hint-latency" min="0" step="100" placeholder="5000">
+          <span class="field-hint hidden" id="hint-latency"></span>${err("max_latency")}</label>
       </div>
       <label>Preference
-        <select name="preference">
+        <select name="preference" data-field="preference">
           <option value="cost_first">Cost first</option>
           <option value="latency_first">Latency first</option>
           <option value="energy_first">Energy first</option>
         </select>
+        ${err("preference")}
       </label>
-      <label>Allow-list (all checked = Auto)
-        <div class="model-picks">${modelChecks}</div>
-      </label>
-      <div class="form-error hidden" id="formError"></div>
-      <div><button class="btn primary" type="submit" style="padding:10px 22px">Run</button></div>
+      <div class="field-group">
+        <span class="legend" id="allow-legend">Allow-list (all ticked = Auto)</span>
+        <div class="model-picks" data-field="allow" role="group" aria-labelledby="allow-legend" aria-describedby="err-allow">${modelChecks}</div>
+        ${err("allow")}
+      </div>
+      <div class="form-error hidden" id="formError" role="alert"></div>
+      <div><button class="btn primary" type="submit" id="runBtn" style="padding:10px 22px">Run</button></div>
     </form>`;
 
-  $("#runForm").addEventListener("submit", async (ev) => {
+  const f = $("#runForm");
+  if (prefill && prefill.found) {
+    if (prefill.task_type && taskTypes.includes(prefill.task_type)) f.elements.task_type.value = prefill.task_type;
+    const k = prefill.constraints || {};
+    if (k.min_quality != null) f.elements.min_quality.value = k.min_quality;
+    if (k.max_cost_per_request != null) f.elements.max_cost.value = k.max_cost_per_request;
+    if (k.max_latency_ms != null) f.elements.max_latency.value = k.max_latency_ms;
+    if (prefill.preference) f.elements.preference.value = prefill.preference;
+    if (prefill.workload_template) f.elements.workload_template.value = prefill.workload_template;
+    if (prefill.sample_inputs) f.elements.samples.value = prefill.sample_inputs.join("\n");
+  }
+
+  const formError = $("#formError");
+  const showFormError = (title, text) => {
+    formError.innerHTML = `<b>${esc(title)}</b> ${esc(text || "")}`;
+    formError.classList.remove("hidden");
+  };
+  const hideFormError = () => formError.classList.add("hidden");
+
+  // Live hints: sample count, missing {{input}}, milliseconds vs seconds.
+  const updateHints = () => {
+    const n = parseSamples(f.elements.samples.value).length;
+    $("#hint-samples").textContent = `${n} sample${n === 1 ? "" : "s"}. ${n >= 5 && n <= 10 ? "Good." : "Need 5–10."}`;
+    const t = $("#hint-template");
+    if (f.elements.workload_template.value.trim() && !f.elements.workload_template.value.includes("{{input}}")) {
+      t.textContent = "No {{input}} placeholder: each sample will be added on a new line after your template.";
+      t.classList.remove("hidden");
+    } else t.classList.add("hidden");
+    const lat = $("#hint-latency");
+    const ms = Number(f.elements.max_latency.value);
+    if (f.elements.max_latency.value !== "" && Number.isFinite(ms) && ms > 0 && ms < 100) {
+      lat.textContent = `That is ${ms} ms. Latency is in milliseconds: 5000 is 5 s.`;
+      lat.classList.remove("hidden");
+    } else lat.classList.add("hidden");
+  };
+  updateHints();
+  f.addEventListener("input", (ev) => {
+    if (ev.target.name) clearFieldError(f, ev.target.name);
+    hideFormError();
+    updateHints();
+  });
+  f.addEventListener("change", (ev) => { if (ev.target.name) clearFieldError(f, ev.target.name); });
+
+  const runBtn = $("#runBtn");
+  const setBusy = (busy) => {
+    runBtn.disabled = busy;
+    runBtn.textContent = busy ? "Starting…" : "Run";
+  };
+
+  f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const f = ev.target;
-    const samples = f.samples.value.split("\n").map((s) => s.trim()).filter(Boolean);
-    const err = $("#formError");
-    const fail = (msg) => { err.textContent = msg; err.classList.remove("hidden"); };
-    if (samples.length < 5 || samples.length > 10) return fail("Provide 5–10 sample inputs.");
-    const allow = [...f.querySelectorAll('input[name="allow"]:checked')].map((i) => i.value);
-    const payload = {
-      task_type: f.task_type.value,
-      workload_template: f.workload_template.value,
-      sample_inputs: samples,
-      constraints: {
-        min_quality: f.min_quality.value === "" ? null : Number(f.min_quality.value),
-        max_cost_per_request: f.max_cost.value === "" ? null : Number(f.max_cost.value),
-        max_latency_ms: f.max_latency.value === "" ? null : Number(f.max_latency.value),
-      },
-      preference: f.preference.value,
-      allow_list: allow.length === models.length ? null : allow,
-    };
-    err.classList.add("hidden");
+    if (runBtn.disabled) return;
+    clearAllFieldErrors(f);
+    hideFormError();
+
+    const { payload, errors } = readSetupForm(f, models);
+    const names = Object.keys(errors);
+    if (names.length) {
+      for (const name of names) setFieldError(f, name, errors[name]);
+      showFormError(names.length === 1 ? "One thing to fix." : `${names.length} things to fix.`, "The highlighted fields need attention before the run can start.");
+      const first = setupFieldEl(f, names[0]);
+      if (first) (first.matches("input, textarea, select") ? first : first.querySelector("input"))?.focus();
+      return;
+    }
+
+    setBusy(true);
     try {
-      const res = await fetch(API + "/runs", {
+      const data = await apiFetch("/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) return fail(data?.error?.message || `HTTP ${res.status}`);
+      }, 20000);
+      if (data.offline) {
+        showFormError("Live runs are switched off.", "This server is in offline mode and only serves saved results. Nothing was started.");
+        setBusy(false);
+        return;
+      }
+      rememberRequest(data.run_id, payload);
       location.search = "?run=" + encodeURIComponent(data.run_id);
     } catch (e) {
-      fail("Request failed: " + e.message);
+      setBusy(false);
+      if (!(e instanceof ApiError)) { showFormError("Something went wrong.", e.message); return; }
+      const raw = e.details && e.details.field ? String(e.details.field) : "";
+      const key = raw.startsWith("constraints.") ? raw.split(".").slice(0, 2).join(".") : raw.split(".")[0];
+      const field = SERVER_FIELD[key] || null;
+      if ((e.code === "validation_error" || e.code === "task_unsupported") && (field || e.code === "task_unsupported")) {
+        setFieldError(f, field || "task_type", e.message.replace(/^[\w.]+:\s/, ""));
+        showFormError("The server rejected the request.", "Fix the highlighted field and try again.");
+        return;
+      }
+      const fe = friendlyApiError(e);
+      showFormError(fe.title, fe.text);
     }
   });
 }
@@ -727,9 +1292,91 @@ const DEMO_MODELS = {
   m_demo_lfm: { id: "m_demo_lfm", display_name: "LiquidAI LFM 1.7B", size_class: "small", size_known: true, is_free: true, is_baseline: false },
 };
 
+/* ---------- demo states (?demo=KIND), no backend needed ---------- */
+
+function demoReport(kind) {
+  const base = JSON.parse(JSON.stringify(DEMO));
+  const ex = (attempt, model_id, i, outcome, latency_ms = 1700) => ({
+    ...base.executions[0], attempt, model_id, sample_index: i, outcome, latency_ms,
+    output: outcome === "success" ? "…" : null,
+  });
+  const blank = (d, extra) => ({ ...d, eligible: false, rank: null, exclusion_reasons: [], ...extra });
+  const bad = (id, name, q, p95, cost, reasons, cases = 30) => ({
+    ...base.decisions[0], model_id: id, display_name: name, quality_score: q, cases_scored: cases,
+    p95_latency_ms: p95, estimated_cost_per_request: cost, eligible: false, rank: null, exclusion_reasons: reasons,
+  });
+  switch (kind) {
+    case "infeasible":
+      base.outcome = "infeasible";
+      base.selected_model_id = null;
+      base.executions = [];
+      base.baseline.cost_comparison = null;
+      base.request.constraints = { min_quality: 0.99, max_cost_per_request: 0.00001, max_latency_ms: 2000 };
+      base.decisions = [
+        bad("m_demo_llama", "Llama 3.1 8B Instruct", 0.958, 1900, 0.0000088, ["quality_below_min"]),
+        bad("m_demo_mistral", "Mistral Small 3.2 24B", 1.0, 2400, 0.0000151, ["cost_above_max", "latency_above_max"]),
+        bad("m_demo_hermes", "Hermes 4 405B", 1.0, 2600, 0.0002176, ["cost_above_max", "latency_above_max"]),
+        bad("m_demo_flint", "Recursive Flint 1.1", 0.975, 77000, 0, ["quality_below_min", "latency_above_max"]),
+        bad("m_demo_muse", "Meta Muse Ember 1.1", 1.0, 7400, 0, ["latency_above_max"]),
+        bad("m_demo_llama33", "Meta Llama 3.3 70B Instruct", 1.0, 9600, 0.00029, ["cost_above_max", "latency_above_max"]),
+        bad("m_demo_lfm", "LiquidAI LFM 1.7B", null, null, 0, ["missing_evidence"], 0),
+      ];
+      base.explanation = "No candidate satisfied every hard constraint, so nothing was run. All 7 candidates were excluded; the limits were not relaxed.";
+      return base;
+    case "failed":
+      base.outcome = "failed";
+      base.executions = [
+        ex(1, "m_demo_llama", 0, "success", 1700),
+        ex(1, "m_demo_llama", 1, "success", 1400),
+        ex(1, "m_demo_llama", 2, "unavailable_rate_limit", 600),
+        ex(2, "m_demo_mistral", 2, "unavailable_call_error", 30000),
+      ];
+      base.retry = { used: true, trigger: "unavailable_rate_limit", model_id: "m_demo_mistral" };
+      base.warnings = [];
+      return base;
+    case "retry":
+      base.executions[2] = ex(1, "m_demo_llama", 2, "unavailable_rate_limit", 600);
+      base.executions[3] = ex(2, "m_demo_mistral", 2, "success", 2100);
+      base.executions[4] = ex(2, "m_demo_mistral", 3, "success", 2300);
+      base.executions.push(ex(2, "m_demo_mistral", 4, "success", 2000));
+      base.retry = { used: true, trigger: "unavailable_rate_limit", model_id: "m_demo_mistral" };
+      base.warnings = [
+        { kind: "low_judge_score", sample_index: 3, attempt: 2, model_id: "m_demo_mistral", message: "Judge scored this output 0.25." },
+        { kind: "latency_above_max", sample_index: 3, attempt: 2, model_id: "m_demo_mistral", message: "Observed value breached the cap (latency_above_max)." },
+      ];
+      return base;
+    case "empty":
+      base.outcome = "failed";
+      base.decisions = [];
+      base.executions = [];
+      base.selected_model_id = null;
+      return base;
+    case "running":
+    case "lost":
+      base.status = "running";
+      base.outcome = null;
+      base.executions = base.executions.slice(0, 2);
+      if (kind === "lost") LIVE.pollFailures = 3;
+      return base;
+    default:
+      return null;
+  }
+}
+
 /* ---------- boot ---------- */
 
 (async function boot() {
+  const demo = params.get("demo");
+  if (demo && !RUN_ID) {
+    const rep = demoReport(demo);
+    if (rep) {
+      MODELS = DEMO_MODELS;
+      CASES = { summarization: 30 };
+      if (rep.status === "running") LIVE.startedAt = Date.now() - (demo === "lost" ? 150000 : 0);
+      renderReport(rep);
+      return;
+    }
+  }
   if (RUN_ID) {
     await loadRun(RUN_ID);
   } else if (params.get("new") === "1") {
