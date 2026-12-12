@@ -233,6 +233,42 @@ def test_offline_mode_does_not_hang_the_stream(client, monkeypatch):
     assert _sse(client.get(body["stream_url"]).text)[-1][0] == "done"
 
 
+def test_run_history_lists_runs_and_csv_export_works(client):
+    run_id = client.post("/runs", json=_body()).json()["run_id"]
+    client.get(f"/runs/{run_id}/stream")  # stream blocks until the run is done
+
+    listing = client.get("/runs").json()["runs"]
+    assert listing and listing[0]["run_id"] == run_id
+    row = listing[0]
+    assert row["task_type"] == "classification" and row["status"] == "done"
+    assert row["outcome"] == "completed" and row["sample_count"] == 5
+    assert row["selected_model_id"] and row["selected_model"]
+
+    csv_resp = client.get(f"/runs/{run_id}?format=csv")
+    assert csv_resp.status_code == 200
+    assert csv_resp.headers["content-type"].startswith("text/csv")
+    assert "attachment" in csv_resp.headers["content-disposition"]
+    lines = csv_resp.text.strip().splitlines()
+    assert lines[0].startswith("run_id,task_type")
+    assert len(lines) == 6  # header + one row per sample
+    assert run_id in lines[1]
+
+
+def test_allow_list_accepts_public_m_ids(client):
+    with client.factory() as session:
+        ids = [
+            f"m_{model.id}"
+            for model in session.scalars(
+                select(Model).where(Model.openrouter_id.in_([FIRST, SECOND]))
+            )
+        ]
+    run_id = client.post("/runs", json=_body(allow_list=ids)).json()["run_id"]
+    client.get(f"/runs/{run_id}/stream")
+    report = client.get(f"/runs/{run_id}").json()
+    assert report["outcome"] == "completed"
+    assert report["selected_model_id"] in ids
+
+
 def test_internal_errors_are_wrapped_without_leaking_details(client, monkeypatch):
     def broken(*_a, **_k):
         raise ValueError("database password is hunter2")

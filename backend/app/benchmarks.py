@@ -479,7 +479,7 @@ BENCHMARK_CASES = {
             "guest count 2.",
             "hotel: Harbor View Hotel\ncheck_in: 2026-07-10\nnights: 4",
             "easy",
-            False,
+            True,
         ),
         (
             "Extract these fields — medication, dosage, pharmacy — from this "
@@ -561,7 +561,7 @@ BENCHMARK_CASES = {
             "2028-05-30.",
             "product_model: XR-900\nserial_number: SN-4471-209\nwarranty_end: 2028-05-30",
             "easy",
-            False,
+            True,
         ),
         (
             "Extract these fields — party_size, date, time — from this "

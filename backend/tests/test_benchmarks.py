@@ -25,8 +25,8 @@ def test_seed_benchmarks_are_idempotent_and_record_review_metadata():
         assert counts == {
             "classification": 30,
             "summarization": 30,
-            "extraction": 20,
-            "constrained_qa": 20,
+            "extraction": 23,
+            "constrained_qa": 22,
         }
         assert all("Synthetic" in benchmark.origin_note for benchmark in benchmarks)
 
@@ -65,8 +65,8 @@ def test_seed_benchmarks_are_idempotent_and_record_review_metadata():
         assert judge.openrouter_id == "google/gemma-4-31b-it"
         assert len(BENCHMARK_CASES["classification"]) == 30
         assert len(BENCHMARK_CASES["summarization"]) == 30
-        assert len(BENCHMARK_CASES["extraction"]) == 20
-        assert len(BENCHMARK_CASES["constrained_qa"]) == 20
+        assert len(BENCHMARK_CASES["extraction"]) == 23
+        assert len(BENCHMARK_CASES["constrained_qa"]) == 22
 
 
 def test_smaller_existing_benchmark_is_left_in_place():

@@ -152,6 +152,7 @@ function failCause(outcome) {
 
 let MODELS = {};   // m_N -> /models row
 let CASES = {};    // task_type -> benchmark case_count
+let EVIDENCE = {}; // task_type -> model_id -> latest evidence row
 
 async function loadLookups() {
   try {
@@ -162,6 +163,9 @@ async function loadLookups() {
     for (const row of m.models || []) MODELS[row.id] = row;
     for (const t of b.task_types || []) {
       if (t.benchmark) CASES[t.name] = t.benchmark.case_count;
+      const ev = {};
+      for (const e of t.evidence || []) ev[e.model_id] = e;
+      EVIDENCE[t.name] = ev;
     }
   } catch { /* lookups are decorative; report still renders */ }
 }
@@ -386,6 +390,162 @@ function copySummary(report) {
   });
 }
 
+/* ---------- trade-off chart: quality vs estimated cost (P1) ---------- */
+
+function tradeoffChartHtml(report) {
+  const pts = (report.decisions || []).filter(
+    (d) => d.quality_score != null && d.estimated_cost_per_request != null
+  );
+  if (pts.length < 2) return "";
+
+  const W = 660, H = 340, PL = 54, PR = 18, PT = 14, PB = 42;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  // x in micro-dollars per request so tiny costs spread across the axis
+  const xs = pts.map((d) => d.estimated_cost_per_request * 1e6);
+  const xMax = Math.max(...xs) * 1.06 || 1;
+  const X = (v) => PL + (v / xMax) * iw;
+  const Y = (q) => PT + (1 - Math.min(Math.max(q, 0), 1.02) / 1.02) * ih;
+
+  const fmtTick = (v) => (v === 0 ? "0" : v >= 100 ? String(Math.round(v)) : v >= 10 ? v.toFixed(0) : v.toFixed(1));
+  let grid = "";
+  for (let q = 0; q <= 1.001; q += 0.25) {
+    const y = Y(q);
+    grid += `<line x1="${PL}" y1="${y}" x2="${W - PR}" y2="${y}" stroke="#e3e6e3"/>` +
+      `<text x="${PL - 8}" y="${y + 4}" font-size="10" fill="#8a9096" text-anchor="end">${q.toFixed(2)}</text>`;
+  }
+  const nTicks = 5;
+  for (let i = 0; i <= nTicks; i++) {
+    const v = (xMax / nTicks) * i;
+    const x = X(v);
+    grid += `<line x1="${x}" y1="${PT}" x2="${x}" y2="${H - PB}" stroke="#eef0ee"/>` +
+      `<text x="${x}" y="${H - PB + 16}" font-size="10" fill="#8a9096" text-anchor="middle">${fmtTick(v)}</text>`;
+  }
+
+  const baseId = (report.baseline || {}).model_id;
+  const dots = pts.map((d) => {
+    const cx = X(d.estimated_cost_per_request * 1e6);
+    const cy = Y(d.quality_score);
+    const isSel = d.rank === 1 && d.eligible;
+    const isBase = d.model_id === baseId;
+    const name = esc(shortName(d.display_name || d.model_id));
+    let shape;
+    if (isBase) {
+      shape = `<rect x="${cx - 5}" y="${cy - 5}" width="10" height="10" transform="rotate(45 ${cx} ${cy})" fill="${isSel ? "#00e878" : "#fff"}" stroke="#10192c" stroke-width="2"/>`;
+    } else {
+      shape = `<circle cx="${cx}" cy="${cy}" r="${isSel ? 7 : 5.5}" fill="${d.eligible ? "#10192c" : "#fff"}" stroke="#10192c" stroke-width="${isSel ? 3 : 1.5}"/>`;
+    }
+    const label = (isSel || isBase)
+      ? `<text x="${cx + 9}" y="${cy - 8}" font-size="10.5" font-weight="${isSel ? 700 : 400}" fill="#15191f">${name}${isSel ? " (selected)" : " (baseline)"}</text>` : "";
+    return `<g><title>${name}: quality ${fmtQuality(d.quality_score)}, ~${fmtMoney(d.estimated_cost_per_request)}/req${d.eligible ? "" : " (excluded)"}</title>${shape}${label}</g>`;
+  }).join("");
+
+  return `
+    <section class="card chart-card" style="margin-top:26px">
+      <h2 class="exec-title">Quality vs cost</h2>
+      <p class="rc-sub">Benchmark quality against estimated cost per request for every evaluated candidate. Filled = eligible, hollow = excluded, square = baseline.</p>
+      <svg viewBox="0 0 ${W} ${H}" class="tradeoff" role="img" aria-label="Scatter plot of benchmark quality versus estimated cost per request">
+        ${grid}${dots}
+        <text x="${PL + iw / 2}" y="${H - 8}" font-size="10.5" fill="#555b61" text-anchor="middle">estimated cost per request (10⁻⁶ USD)</text>
+        <text x="14" y="${PT + ih / 2}" font-size="10.5" fill="#555b61" text-anchor="middle" transform="rotate(-90 14 ${PT + ih / 2})">benchmark quality</text>
+      </svg>
+    </section>`;
+}
+
+/* ---------- run history + CSV export (P1) ---------- */
+
+const OUTCOME_LABEL = {
+  completed: "Completed",
+  infeasible: "Infeasible",
+  failed: "Failed",
+};
+
+async function showHistory() {
+  setRunMeta("run history", "");
+  $("#app").innerHTML = `<div class="loading">Loading runs…</div>`;
+  let runs;
+  try {
+    runs = (await apiFetch("/runs?limit=100")).runs || [];
+  } catch (err) {
+    const fe = friendlyApiError(err);
+    $("#app").innerHTML = noticeHtml({
+      tone: "bad", title: fe.title, text: fe.text,
+      actions: [{ id: "reload", label: "Try again", primary: true }, { id: "newRun", label: "New run" }],
+    });
+    wire($("#app"), {
+      reload: () => location.reload(),
+      newRun: () => { location.search = "?new=1"; },
+    });
+    return;
+  }
+
+  let html = `
+    <div class="title-row">
+      <div>
+        <h1 class="page-title">Run history</h1>
+        <p class="subtitle">Every run this server has evaluated, newest first.</p>
+      </div>
+      <div class="actions"><button class="btn primary" id="newRunBtn">New run</button></div>
+    </div>`;
+
+  if (!runs.length) {
+    html += emptyStateHtml({
+      title: "No runs yet",
+      text: "Runs appear here after the agent evaluates candidates and executes the selected model.",
+      actions: [{ id: "newRun", label: "New run", primary: true }],
+    });
+  } else {
+    const rows = runs.map((r) => {
+      const outcome = r.outcome
+        ? `<span class="hist-outcome ${esc(r.outcome)}">${OUTCOME_LABEL[r.outcome] || esc(r.outcome)}</span>`
+        : `<span class="hist-outcome running">${esc(cap(r.status || "queued"))}</span>`;
+      const lim = limitsText(r.constraints || {});
+      return `<tr data-run="${esc(r.run_id)}" tabindex="0">
+        <td class="hist-id">${esc(r.run_id)}</td>
+        <td>${esc(r.task_type || "—")}</td>
+        <td>${outcome}</td>
+        <td>${esc(r.selected_model || "—")}</td>
+        <td>${r.sample_count ?? "—"}</td>
+        <td class="hist-lim">${esc(lim || "—")}</td>
+      </tr>`;
+    }).join("");
+    html += `
+      <section class="card hist-card" style="margin-top:26px;padding:0;overflow:hidden">
+        <table class="hist-table">
+          <thead><tr><th>Run</th><th>Task</th><th>Outcome</th><th>Selected model</th><th>Samples</th><th>Limits</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </section>`;
+  }
+
+  $("#app").innerHTML = html;
+  const newBtn = $("#newRunBtn");
+  if (newBtn) newBtn.onclick = () => { location.search = "?new=1"; };
+  for (const tr of $("#app").querySelectorAll("tr[data-run]")) {
+    tr.onclick = () => { location.search = "?run=" + encodeURIComponent(tr.dataset.run); };
+    tr.onkeydown = (ev) => { if (ev.key === "Enter") tr.onclick(); };
+  }
+  wire($("#app"), { newRun: () => { location.search = "?new=1"; } });
+}
+
+async function downloadCsv(runId, btn) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  try {
+    const res = await fetch(`${API}/runs/${encodeURIComponent(runId)}?format=csv`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${runId}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    btn.textContent = "Downloaded";
+  } catch {
+    btn.textContent = "Export failed — retry";
+  }
+  setTimeout(() => { btn.disabled = false; btn.textContent = label; }, 2000);
+}
+
 /* ---------- failure, infeasible and notice helpers (T20) ---------- */
 
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -579,6 +739,8 @@ function renderReport(report) {
         <p class="subtitle">Grown from your limits${lim ? ": " + esc(lim) : ""}${PREF_LABEL[req.preference] ? ", " + PREF_LABEL[req.preference] : ""}.</p>
       </div>
       <div class="actions">
+        <button class="btn" id="csvBtn">Export CSV</button>
+        <button class="btn" id="histBtn">History</button>
         <button class="btn" id="copyBtn">Copy summary</button>
         <button class="btn primary" id="newRunBtn">New run</button>
       </div>
@@ -667,6 +829,8 @@ function renderReport(report) {
     }
   }
 
+  html += tradeoffChartHtml(report);
+
   // pruned
   if (ineligible.length) {
     html += `<div class="section-title">${ineligible.length} pruned</div>`;
@@ -694,6 +858,10 @@ function renderReport(report) {
   }
 
   $("#app").innerHTML = html;
+  const csvBtn = $("#csvBtn");
+  if (csvBtn) csvBtn.onclick = () => downloadCsv(report.run_id, csvBtn);
+  const histBtn = $("#histBtn");
+  if (histBtn) histBtn.onclick = () => { location.search = "?history=1"; };
   const copyBtn = $("#copyBtn");
   if (copyBtn) copyBtn.onclick = () => copySummary(report);
   const newBtn = $("#newRunBtn");
@@ -1041,6 +1209,11 @@ async function showSetup() {
     const [m, b] = await Promise.all([apiFetch("/models"), apiFetch("/benchmarks")]);
     models = (m.models || []).filter((x) => x.enabled);
     taskTypes = (b.task_types || []).filter((t) => t.supported).map((t) => t.name);
+    for (const t of b.task_types || []) {
+      const ev = {};
+      for (const e of t.evidence || []) ev[e.model_id] = e;
+      EVIDENCE[t.name] = ev;
+    }
   } catch (err) {
     const fe = friendlyApiError(err);
     $("#app").innerHTML = noticeHtml({
@@ -1079,7 +1252,7 @@ async function showSetup() {
       .filter(Boolean).join(" · ");
     const title = av ? ` title="${esc(AVAIL_TITLE[m.availability.state])}"` : "";
     return `
-    <label${title}><input type="checkbox" name="allow" value="${esc(m.id)}" ${!checkedIds || checkedIds.has(m.id) ? "checked" : ""}>
+    <label data-mid="${esc(m.id)}" data-base="${esc(meta)}"${title}><input type="checkbox" name="allow" value="${esc(m.id)}" ${!checkedIds || checkedIds.has(m.id) ? "checked" : ""}>
       ${esc(m.display_name)}<span class="meta">${esc(meta)}</span>
     </label>`;
   }).join("");
@@ -1089,6 +1262,7 @@ async function showSetup() {
   $("#app").innerHTML = `
     <h1 class="page-title">New run</h1>
     <p class="subtitle">Define a workload, set hard limits, and let the agent pick the smallest suitable model.</p>
+    <div class="actions" style="padding-top:0;margin:10px 0 0"><button class="btn" id="histBtn">History</button></div>
     ${prefill ? `<p class="field-hint" style="margin-top:14px">${prefill.found
       ? `Pre-filled from ${esc(fromId)}. Change a limit and run again.${prefill.sample_inputs ? "" : " Its sample inputs were not kept in this browser, so paste them again."}`
       : `Could not load ${esc(fromId)} to pre-fill the form.`}</p>` : ""}
@@ -1123,7 +1297,11 @@ async function showSetup() {
         ${err("preference")}
       </label>
       <div class="field-group">
-        <span class="legend" id="allow-legend">Allow-list (all ticked = Auto)</span>
+        <span class="legend" id="allow-legend">Allow-list</span>
+        <div class="allow-tools">
+          <button type="button" class="btn allow-tool" data-allow="all">All</button>
+          <button type="button" class="btn allow-tool" data-allow="none">None</button>
+        </div>
         <div class="model-picks" data-field="allow" role="group" aria-labelledby="allow-legend" aria-describedby="err-allow">${modelChecks}</div>
         ${err("allow")}
       </div>
@@ -1132,6 +1310,8 @@ async function showSetup() {
     </form>`;
 
   const f = $("#runForm");
+  const histBtn = $("#histBtn");
+  if (histBtn) histBtn.onclick = () => { location.search = "?history=1"; };
   if (prefill && prefill.found) {
     if (prefill.task_type && taskTypes.includes(prefill.task_type)) f.elements.task_type.value = prefill.task_type;
     const k = prefill.constraints || {};
@@ -1172,7 +1352,37 @@ async function showSetup() {
     hideFormError();
     updateHints();
   });
-  f.addEventListener("change", (ev) => { if (ev.target.name) clearFieldError(f, ev.target.name); });
+  f.addEventListener("change", (ev) => {
+    if (ev.target.name) clearFieldError(f, ev.target.name);
+    refreshAllow();
+  });
+
+  // Allow-list toolbar + live count and per-task benchmark quality.
+  const allowBox = f.querySelector(".model-picks");
+  const allowLegend = $("#allow-legend");
+  function refreshAllow() {
+    const boxes = [...allowBox.querySelectorAll('input[name="allow"]')];
+    const n = boxes.filter((b) => b.checked).length;
+    allowLegend.textContent = `Allow-list — ${n} of ${boxes.length} ticked${n === boxes.length ? " (Auto)" : ""}`;
+    const ev = EVIDENCE[f.elements.task_type.value] || {};
+    for (const label of allowBox.querySelectorAll("label[data-mid]")) {
+      const e = ev[label.dataset.mid];
+      const bench = e && e.quality_score != null
+        ? `bench ${fmtQuality(e.quality_score)}`
+        : "no bench evidence";
+      label.querySelector(".meta").textContent = `${label.dataset.base} · ${bench}`;
+    }
+  }
+  for (const btn of f.querySelectorAll("[data-allow]")) {
+    btn.onclick = () => {
+      const on = btn.dataset.allow === "all";
+      for (const b of allowBox.querySelectorAll('input[name="allow"]')) b.checked = on;
+      refreshAllow();
+      clearFieldError(f, "allow");
+      hideFormError();
+    };
+  }
+  refreshAllow();
 
   const runBtn = $("#runBtn");
   const setBusy = (busy) => {
@@ -1381,6 +1591,8 @@ function demoReport(kind) {
   }
   if (RUN_ID) {
     await loadRun(RUN_ID);
+  } else if (params.get("history")) {
+    await showHistory();
   } else if (params.get("new") === "1") {
     await showSetup();
   } else {
