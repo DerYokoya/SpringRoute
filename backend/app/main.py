@@ -146,6 +146,8 @@ class RunRequest(BaseModel):
     @field_validator("allow_list")
     @classmethod
     def _no_blank_model_ids(cls, model_ids: list[str] | None) -> list[str] | None:
+        if model_ids is not None and not model_ids:
+            raise ValueError("allow_list must name at least one model, or be null for Auto")
         if model_ids is not None and any(not model_id.strip() for model_id in model_ids):
             raise ValueError("allow_list cannot contain blank model ids")
         return model_ids

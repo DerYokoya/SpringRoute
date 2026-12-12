@@ -158,3 +158,33 @@ def test_explanation_for_free_baseline_never_mentions_a_percentage():
     report = finalize_report(session, run)
     assert report["baseline"]["cost_comparison"]["percent_saving"] is None
     assert "%" not in report["explanation"] and "Baseline is free" in report["explanation"]
+
+
+def test_failed_run_explanation_names_the_failure_not_a_ranking():
+    session, run = _setup()
+    gateway = ScriptedGateway({(FIRST, "s0"): "unavailable_rate_limit", (SECOND, "s0"): "unavailable_call_error"})
+    execute_run(session, gateway, run)
+    report = finalize_report(session, run)
+    text = report["explanation"]
+    assert report["outcome"] == "failed"
+    assert "ranked first" not in text and "None" not in text
+    assert "Sample 1 failed" in text and "rate limited" in text
+    assert "single Retry" in text and "timed out" in text
+    assert "0 of 3 samples completed" in text and "not relaxed" in text
+
+
+def test_failed_run_without_a_second_candidate_says_no_retry_was_possible():
+    session, run = _setup(with_second=False)
+    execute_run(session, ScriptedGateway({(FIRST, "s1"): "hard_failure"}), run)
+    text = finalize_report(session, run)["explanation"]
+    assert "No Retry was possible" in text and "1 of 3 samples completed" in text
+
+
+def test_failed_run_that_never_executed_has_a_plain_explanation():
+    session, run = _setup()
+    run.outcome = "failed"  # as run_pipeline_safely leaves a Run that crashed early
+    session.commit()
+    report = finalize_report(session, run)
+    assert report["selected_model_id"] is None
+    assert "failed before any sample ran" in report["explanation"]
+    assert "None" not in report["explanation"]

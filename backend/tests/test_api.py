@@ -184,6 +184,7 @@ def test_pipeline_crash_ends_the_run_as_failed_with_a_visible_error_event(client
         (_body(constraints={"min_quality": 2}), "constraints.min_quality"),
         (_body(preference="fastest"), "preference"),
         (_body(sample_inputs=["a", " ", "c", "d", "e"]), "sample_inputs"),
+        (_body(allow_list=[]), "allow_list"),  # an empty list would exclude every model
     ],
 )
 def test_validation_errors_use_the_error_envelope(client, body, field):

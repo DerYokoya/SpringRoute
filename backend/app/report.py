@@ -225,9 +225,49 @@ def _warnings(executions: list[dict]) -> list[dict]:
     return found
 
 
+_FAILURE_WORDS = {
+    "hard_failure": "the model rejected the request or returned no usable text",
+    "unavailable_rate_limit": "the provider rate limited the request",
+    "unavailable_call_error": "the provider timed out or returned an error",
+}
+
+
+def _explain_failed(report: dict, name) -> str:
+    """A failed Run has no (reliable) selected model, so it never reads as a ranking."""
+    executions = report["executions"]
+    answered = len({e["sample_index"] for e in executions if e["outcome"] == "success"})
+    if not executions:
+        return (
+            "The run failed before any sample ran, so there is no output. "
+            "The limits were not relaxed."
+        )
+    failures = [e for e in executions if e["outcome"] != "success"]
+    if not failures:
+        return (
+            f"All {answered} samples answered, but the run stopped before it finished, "
+            "so the report is incomplete."
+        )
+    why = lambda e: _FAILURE_WORDS.get(e["outcome"], "the call failed")  # noqa: E731
+    first = failures[0]
+    parts = [f"Sample {first['sample_index'] + 1} failed on {name(first['model_id'])}: {why(first)}."]
+    retry = report["retry"]
+    second = next((e for e in failures if e["attempt"] == 2), None) if retry["used"] else None
+    if second is not None:
+        parts.append(f"The single Retry on {name(second['model_id'])} failed too: {why(second)}.")
+    elif not retry["used"]:
+        parts.append("No Retry was possible because no other candidate passed the limits.")
+    parts.append(
+        f"{answered} of {report['sample_count']} samples completed. "
+        "The limits were not relaxed to find another model."
+    )
+    return " ".join(parts)
+
+
 def explain(report: dict, names: dict[str, str]) -> str:
     """One plain-language paragraph; it only restates what the report holds."""
     name = lambda ref: names.get(ref, ref)  # noqa: E731
+    if report["outcome"] == "failed":
+        return _explain_failed(report, name)
     if report["outcome"] == "infeasible":
         n = len(report["infeasible_reasons"] or {})
         return (
