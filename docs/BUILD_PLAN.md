@@ -78,7 +78,7 @@ Hours are from kickoff (hour 0 = Dec 11 11:00 ET). `[P0]` = MVP.
 | T7 | **Seeded:** thirty synthetic summarization cases, fixed rubric, paid Gemma 4 31B registered as the judge-only model | T3 | 6-9 | P0 |
 | T8 | **Implemented:** exact-match and rubric-judge scorers; normalized 0-4 judge score | T5 | 8-11 | P0 |
 | T9 | **Implemented:** resumable runner with bounded exponential backoff, unavailable outcomes, provider pin request, persisted candidate/judge metrics and evidence summaries | T5, T8 | 9-14 | P0 |
-| T10 | **Partially complete:** two classification runs scored 5/5; four runs remain paused after bounded retries (provider 429s and an empty Meta completion). A 60-second retry did not resolve them; last quota check was 20/1000 free-model requests | T9 | 12-16 (runs while you build the rest) | P0 |
+| T10 | **Done for current benchmarks:** all 14 evaluation runs on v2 (30 cases per run across seven enabled Candidates and two task types) scored 30/30. Legacy v1 run 3 is done (5/5); legacy v1 summarization runs 4-6 remain paused because the free Gemma judge returns provider HTTP 429. Keep these records; v1 is superseded and selection uses the latest benchmark. | T9 | 12-16 (runs while you build the rest) | P0 |
 | T11 | **Implemented:** filter with all exclusion reasons; rank for 3 preferences; persist decisions, Energy index and sensitivity | T4, T10 | 14-20 | P0 |
 | T12 | Invariant tests 1, 2, 4, 5, 6 | T11 | 18-21 | P0 |
 | T13 | Execution: all samples, Retry logic, cost computed and cross-checked with reported cost | T5, T11 | 20-27 | P0 |
