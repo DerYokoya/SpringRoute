@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from .invariants import check_single_baseline
 from .models import Model, PriceSnapshot
 
-TASKS = ["classification", "summarization"]
+TASKS = ["classification", "summarization", "extraction", "constrained_qa"]
 SOURCE = "OpenRouter /api/v1/models, captured 2026-12-11"
 
 SEED = [

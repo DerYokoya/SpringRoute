@@ -158,7 +158,12 @@ def filter_candidates(
 
         if task_name not in model.supported_task_types:
             reasons.append("task_unsupported")
-        if allow_list is not None and model.openrouter_id not in allow_list:
+        # The API accepts both public m_N ids (what the UI sends) and raw
+        # OpenRouter ids (what the benchmark tooling and tests use).
+        if allow_list is not None and (
+            model.openrouter_id not in allow_list
+            and f"m_{model.id}" not in allow_list
+        ):
             reasons.append("not_allow_listed")
         if (
             evidence is None

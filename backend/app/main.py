@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import threading
 import time
@@ -11,7 +13,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
@@ -338,14 +340,88 @@ def _parse_run_id(run_id: str) -> int:
         raise HTTPException(status_code=404, detail="Run not found")
 
 
+@app.get("/runs")
+def list_runs(limit: int = 50, session: Session = Depends(get_session)):
+    """P1 run history: newest first, one summary row per Run."""
+    limit = max(1, min(limit, 200))
+    task_names = {t.id: t.name for t in session.scalars(select(TaskType))}
+    model_names = {m.id: m.display_name for m in session.scalars(select(Model))}
+    runs = session.scalars(select(Run).order_by(Run.id.desc()).limit(limit)).all()
+    return {
+        "runs": [
+            {
+                "run_id": f"run_{run.id}",
+                "task_type": task_names.get(run.task_type_id),
+                "status": run.status,
+                "outcome": run.outcome,
+                "preference": run.preference,
+                "sample_count": len(run.sample_inputs or []),
+                "selected_model_id": (
+                    f"m_{run.selected_model_id}"
+                    if run.selected_model_id is not None else None
+                ),
+                "selected_model": model_names.get(run.selected_model_id),
+                "constraints": {
+                    "min_quality": (
+                        float(run.min_quality) if run.min_quality is not None else None
+                    ),
+                    "max_cost_per_request": (
+                        float(run.max_cost_per_request)
+                        if run.max_cost_per_request is not None else None
+                    ),
+                    "max_latency_ms": run.max_latency_ms,
+                },
+            }
+            for run in runs
+        ]
+    }
+
+
+def _run_csv(run_id: str, report: dict) -> Response:
+    names = {
+        d["model_id"]: d.get("display_name")
+        for d in report.get("decisions", [])
+    }
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "run_id", "task_type", "model_id", "model", "attempt", "sample_index",
+        "outcome", "input_tokens", "output_tokens", "latency_ms",
+        "computed_cost_usd", "provider_reported_cost_usd", "cost_check",
+        "served_host", "judge_score", "warning", "constraint_violations",
+    ])
+    req = report.get("request") or {}
+    for e in report.get("executions", []):
+        writer.writerow([
+            run_id, req.get("task_type"), e.get("model_id"),
+            names.get(e.get("model_id")), e.get("attempt"), e.get("sample_index"),
+            e.get("outcome"), e.get("input_tokens"), e.get("output_tokens"),
+            e.get("latency_ms"), e.get("computed_cost"),
+            e.get("provider_reported_cost"), e.get("cost_check"),
+            e.get("served_host"), e.get("judge_score"), e.get("warning"),
+            ";".join(e.get("constraint_violations") or []),
+        ])
+    return Response(
+        buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}.csv"'},
+    )
+
+
 @app.get("/runs/{run_id}")
-def get_run(run_id: str, session: Session = Depends(get_session)):
+def get_run(run_id: str, format: str | None = None, session: Session = Depends(get_session)):
     run = session.get(Run, _parse_run_id(run_id))
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    if run.report is not None:
-        return run.report
-    return build_report(session, run)
+    report = run.report if run.report is not None else build_report(session, run)
+    if format == "csv":
+        return _run_csv(run_id, report)
+    if format not in (None, "", "json"):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": "format must be json or csv"},
+        )
+    return report
 
 
 @app.get("/runs/{run_id}/stream")

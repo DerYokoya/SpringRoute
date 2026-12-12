@@ -27,6 +27,7 @@ from .registry import latest_price_snapshot, seed_registry
 from .scoring import (
     candidate_messages,
     exact_match_score,
+    field_f1_score,
     judge_messages,
     parse_judge_score,
 )
@@ -262,10 +263,13 @@ def run_evaluation(
     if task is None:
         raise ValueError("Benchmark references a missing task type")
     judge = session.get(Model, benchmark.judge_model_id) if benchmark.judge_model_id else None
-    if task.name == "summarization" and (
+    scorer_kind = task.scorer_kind
+    if scorer_kind not in ("exact_match", "field_f1", "judge_rubric"):
+        raise ValueError(f"Unsupported scorer kind: {scorer_kind}")
+    if scorer_kind == "judge_rubric" and (
         judge is None or judge.enabled or not benchmark.rubric_text
     ):
-        raise ValueError("Summarization benchmark requires a registered judge-only model and rubric")
+        raise ValueError("Rubric benchmark requires a registered judge-only model and rubric")
 
     cases = list(
         session.scalars(
@@ -289,7 +293,7 @@ def run_evaluation(
         if prior and prior.outcome in ("scored", "hard_failure"):
             continue
 
-        if task.name == "summarization" and prior and prior.output:
+        if scorer_kind == "judge_rubric" and prior and prior.output:
             _record_judge_score(
                 session, gateway, prior, benchmark, case, judge, judge_provider
             )
@@ -336,10 +340,15 @@ def run_evaluation(
                 session.commit()
                 return evaluation
 
-            if task.name == "classification":
+            if scorer_kind in ("exact_match", "field_f1"):
                 if case.reference is None:
-                    raise ValueError(f"Classification case {case.id} has no reference")
-                result.score = exact_match_score(candidate_result.output or "", case.reference)
+                    raise ValueError(f"Case {case.id} has no reference")
+                scorer = (
+                    exact_match_score
+                    if scorer_kind == "exact_match"
+                    else field_f1_score
+                )
+                result.score = scorer(candidate_result.output or "", case.reference)
                 result.outcome = "scored"
                 result.error_detail = None
                 session.commit()

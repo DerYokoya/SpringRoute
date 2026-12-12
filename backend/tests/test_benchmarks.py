@@ -17,11 +17,21 @@ def test_seed_benchmarks_are_idempotent_and_record_review_metadata():
         seed_benchmarks(session)
 
         benchmarks = list(session.scalars(select(Benchmark)))
-        assert len(benchmarks) == 2
-        assert {benchmark.case_count for benchmark in benchmarks} == {30}
+        assert len(benchmarks) == 4
+        counts = {
+            session.get(TaskType, b.task_type_id).name: b.case_count
+            for b in benchmarks
+        }
+        assert counts == {
+            "classification": 30,
+            "summarization": 30,
+            "extraction": 20,
+            "constrained_qa": 20,
+        }
         assert all("Synthetic" in benchmark.origin_note for benchmark in benchmarks)
 
         for benchmark in benchmarks:
+            task_name = session.get(TaskType, benchmark.task_type_id).name
             cases = list(
                 session.scalars(
                     select(BenchmarkCase).where(
@@ -32,8 +42,14 @@ def test_seed_benchmarks_are_idempotent_and_record_review_metadata():
             assert len(cases) == benchmark.case_count
             assert sum(case.spot_checked for case in cases) == 6
             tags = [case.difficulty_tag for case in cases]
-            assert tags.count("hard") >= 8
-            assert tags.count("ambiguous") >= 8
+            if task_name in ("classification", "summarization"):
+                assert tags.count("hard") >= 8
+                assert tags.count("ambiguous") >= 8
+            else:
+                assert all(
+                    tag in ("easy", "hard", "ambiguous", "long", "noisy")
+                    for tag in tags
+                )
             assert all(case.reference is None for case in cases) == (
                 benchmark.judge_model_id is not None
             )
@@ -49,6 +65,8 @@ def test_seed_benchmarks_are_idempotent_and_record_review_metadata():
         assert judge.openrouter_id == "google/gemma-4-31b-it"
         assert len(BENCHMARK_CASES["classification"]) == 30
         assert len(BENCHMARK_CASES["summarization"]) == 30
+        assert len(BENCHMARK_CASES["extraction"]) == 20
+        assert len(BENCHMARK_CASES["constrained_qa"]) == 20
 
 
 def test_smaller_existing_benchmark_is_left_in_place():

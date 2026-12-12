@@ -17,9 +17,10 @@ Return exactly one integer from 0 to 4, with no other text.
 
 ORIGIN_NOTE = (
     "Synthetic support cases authored for this benchmark, not sampled from user "
-    "data. Six cases per task are flagged spot_checked after review for a single "
-    "defensible label or, for summarization, for a main issue, decision-relevant "
-    "facts, and a requested action."
+    "data. Cases flagged spot_checked were reviewed for a single defensible "
+    "label or, for summarization, for a main issue, decision-relevant facts, "
+    "and a requested action; for extraction, for the requested fields; for "
+    "constrained QA, for one shortest correct answer."
 )
 
 # (input, reference, difficulty, spot_checked)
@@ -411,6 +412,397 @@ BENCHMARK_CASES = {
             "They are not asking to change the plan or the invoice.",
             None,
             "long",
+            False,
+        ),
+    ],
+    # (input, reference, difficulty, spot_checked)
+    # Extraction inputs name the fields to pull; the reference is the same
+    # 'name: value' lines the scorer compares against.
+    "extraction": [
+        (
+            "Extract these fields — customer_name, order_id, issue — from the "
+            "ticket below. Reply one per line as 'field: value'.\n\n"
+            "Hi, I'm Marta Ruiz, order A-1042. The package arrived but the lamp "
+            "inside is smashed.",
+            "customer_name: Marta Ruiz\norder_id: A-1042\nissue: lamp arrived damaged",
+            "easy",
+            True,
+        ),
+        (
+            "Extract these fields — vendor, total, date — from this receipt. "
+            "Reply one per line as 'field: value'.\n\n"
+            "Receipt from BluePeak Supplies, dated 2026-11-03. Total: $84.20 "
+            "including tax.",
+            "vendor: BluePeak Supplies\ntotal: $84.20\ndate: 2026-11-03",
+            "easy",
+            True,
+        ),
+        (
+            "Extract these fields — decision, owner, due_date — from these "
+            "meeting notes. Reply one per line as 'field: value'.\n\n"
+            "Team decided to postpone the Phoenix launch to March 3. Priya "
+            "owns the migration checklist, due 2026-02-20.",
+            "decision: postpone the Phoenix launch to March 3\nowner: Priya\ndue_date: 2026-02-20",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — tracking_number, carrier, eta — from this "
+            "shipping notice. Reply one per line as 'field: value'.\n\n"
+            "Your parcel ships via DHL, tracking JD0146000037827712, estimated "
+            "delivery Friday 2026-12-18.",
+            "tracking_number: JD0146000037827712\ncarrier: DHL\neta: 2026-12-18",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — product, error_code, requested_action — "
+            "from this message. Reply one per line as 'field: value'.\n\n"
+            "The Aurora kettle shows error E-42 on startup. Please send a "
+            "replacement under warranty.",
+            "product: Aurora kettle\nerror_code: E-42\nrequested_action: send a replacement",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — employee, department, start_date — from "
+            "this announcement. Reply one per line as 'field: value'.\n\n"
+            "Welcome aboard, Tomas! You join the Data team on January 5, 2026.",
+            "employee: Tomas\ndepartment: Data\nstart_date: 2026-01-05",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — hotel, check_in, nights — from this "
+            "confirmation. Reply one per line as 'field: value'.\n\n"
+            "Confirmation: Harbor View Hotel, check-in 2026-07-10, 4 nights, "
+            "guest count 2.",
+            "hotel: Harbor View Hotel\ncheck_in: 2026-07-10\nnights: 4",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — medication, dosage, pharmacy — from this "
+            "prescription notice. Reply one per line as 'field: value'.\n\n"
+            "Prescription ready: Amoxicillin 500mg twice daily, pickup at "
+            "CareRx on 5th Avenue.",
+            "medication: Amoxicillin\ndosage: 500mg twice daily\npharmacy: CareRx on 5th Avenue",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — event_name, venue, time — from this "
+            "reminder. Reply one per line as 'field: value'.\n\n"
+            "Reminder: 'Frontend Guild Meetup' at the Civic Hall, doors open "
+            "18:30 on Tuesday.",
+            "event_name: Frontend Guild Meetup\nvenue: Civic Hall\ntime: 18:30",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — rma_number, reason, refund_amount — from "
+            "this notice. Reply one per line as 'field: value'.\n\n"
+            "RMA 77821 approved. Reason: dead on arrival. Refund of $129.99 "
+            "issued to the original payment method.",
+            "rma_number: 77821\nreason: dead on arrival\nrefund_amount: $129.99",
+            "easy",
+            True,
+        ),
+        (
+            "Extract these fields — client, contract_value, renewal_date — "
+            "from this contract summary. Reply one per line as 'field: value'.\n\n"
+            "Signed: Northgate Logistics, contract value $48,000/year, "
+            "auto-renews 2027-03-01 unless cancelled in writing.",
+            "client: Northgate Logistics\ncontract_value: $48,000/year\nrenewal_date: 2027-03-01",
+            "hard",
+            False,
+        ),
+        (
+            "Extract these fields — network_name, ip_address, issue — from "
+            "this IT ticket. Reply one per line as 'field: value'.\n\n"
+            "Office LAN 'HQ-Guest' dropped; the workstation got 192.168.1.87 "
+            "then lost connectivity twice this morning.",
+            "network_name: HQ-Guest\nip_address: 192.168.1.87\nissue: dropped connection",
+            "hard",
+            False,
+        ),
+        (
+            "Extract these fields — flight_number, destination, departure_time "
+            "— from this itinerary. Reply one per line as 'field: value'.\n\n"
+            "Itinerary note: UA 1182 to Denver departs gate B12 at 07:45. "
+            "Check-in closes 60 minutes before departure.",
+            "flight_number: UA 1182\ndestination: Denver\ndeparture_time: 07:45",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — plan, price, cancel_date — from this "
+            "subscription notice. Reply one per line as 'field: value'.\n\n"
+            "Your Team plan ($25 per user per month) is set to cancel on "
+            "2026-12-31. Access continues until then.",
+            "plan: Team\nprice: $25 per user per month\ncancel_date: 2026-12-31",
+            "hard",
+            False,
+        ),
+        (
+            "Extract these fields — name, role, years_experience — from this "
+            "application. Reply one per line as 'field: value'.\n\n"
+            "Applying for Senior Analyst: I'm Dana Kim with 6 years of "
+            "experience in demand forecasting.",
+            "name: Dana Kim\nrole: Senior Analyst\nyears_experience: 6",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — product_model, serial_number, "
+            "warranty_end — from this warranty card. Reply one per line as "
+            "'field: value'.\n\n"
+            "Unit: XR-900 drill, serial SN-4471-209, warranty through "
+            "2028-05-30.",
+            "product_model: XR-900\nserial_number: SN-4471-209\nwarranty_end: 2028-05-30",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — party_size, date, time — from this "
+            "reservation. Reply one per line as 'field: value'.\n\n"
+            "Booked for 4 guests on 2026-12-24 at 19:30. Patio seating "
+            "requested but not guaranteed.",
+            "party_size: 4\ndate: 2026-12-24\ntime: 19:30",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — account_last4, amount, merchant — from "
+            "this bank alert. Reply one per line as 'field: value'.\n\n"
+            "Alert: $62.10 charged to the card ending 3390 at Marta's Bakery. "
+            "If this was not you, call the number on the back.",
+            "account_last4: 3390\namount: $62.10\nmerchant: Marta's Bakery",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — course, student, grade — from this "
+            "transcript line. Reply one per line as 'field: value'.\n\n"
+            "Transcript excerpt: Ana Ruiz, Calculus II — B+.",
+            "course: Calculus II\nstudent: Ana Ruiz\ngrade: B+",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — item, location, contact — from this lost "
+            "and found note. Reply one per line as 'field: value'.\n\n"
+            "Found a navy backpack near Gate C at the airport. Owner can "
+            "claim it by calling 555-0142.",
+            "item: navy backpack\nlocation: Gate C\ncontact: 555-0142",
+            "easy",
+            False,
+        ),
+        (
+            "Extract these fields — product, quantity, unit_price — from "
+            "this order line. Reply one per line as 'field: value'.\n\n"
+            "Order line: 3x 'Storm Lantern Pro' at $19.99 each, SKU LT-220.",
+            "product: Storm Lantern Pro\nquantity: 3\nunit_price: $19.99",
+            "hard",
+            False,
+        ),
+        (
+            "Extract these fields — patient_id, ward, admission_date — from "
+            "this intake record. Reply one per line as 'field: value'.\n\n"
+            "Intake: patient P-88341 admitted to Ward 4B on 2026-12-10. "
+            "Insurance on file.",
+            "patient_id: P-88341\nward: Ward 4B\nadmission_date: 2026-12-10",
+            "hard",
+            True,
+        ),
+        (
+            "Extract these fields — train_number, platform, delay_minutes — "
+            "from this station notice. Reply one per line as 'field: value'.\n\n"
+            "Notice: Train 902 to Lyon is delayed 25 minutes; it now leaves "
+            "from platform 7 instead of platform 3.",
+            "train_number: 902\nplatform: 7\ndelay_minutes: 25",
+            "hard",
+            False,
+        ),
+    ],
+    # (context + question, reference, difficulty, spot_checked)
+    # The system prompt demands the shortest correct answer; references are
+    # single spans, numbers, or yes/no so exact match is fair.
+    "constrained_qa": [
+        (
+            "Context: The server migration is scheduled for Saturday at "
+            "02:00 UTC and is expected to take 90 minutes.\n"
+            "Question: How long is the migration expected to take?",
+            "90 minutes",
+            "easy",
+            True,
+        ),
+        (
+            "Context: Refunds are processed within 5 business days. A refund "
+            "requested on Saturday is queued for the next business day.\n"
+            "Question: Is a Saturday refund processed on the weekend?",
+            "no",
+            "easy",
+            True,
+        ),
+        (
+            "Context: Plan Basic allows 3 projects. Plan Pro allows "
+            "unlimited projects.\n"
+            "Question: How many projects does Plan Basic allow?",
+            "3",
+            "easy",
+            True,
+        ),
+        (
+            "Context: The keynote speaker is Amara Osei from Nairobi. The "
+            "workshop leader is Jonas Weber from Berlin.\n"
+            "Question: Who is the keynote speaker?",
+            "Amara Osei",
+            "easy",
+            False,
+        ),
+        (
+            "Context: Order 77-201 contains 12 units of cable and 4 units of "
+            "adapters. Order 77-202 contains 9 adapters only.\n"
+            "Question: How many adapters are in order 77-201?",
+            "4",
+            "easy",
+            False,
+        ),
+        (
+            "Context: The library opens at 09:00 on weekdays and 10:00 on "
+            "weekends. It closes at 20:00 every day.\n"
+            "Question: What time does the library open on Saturday?",
+            "10:00",
+            "easy",
+            False,
+        ),
+        (
+            "Context: A parcel weighs 2.4 kg. Shipping costs $3 per kg plus a "
+            "$2 handling fee.\n"
+            "Question: What is the total shipping cost?",
+            "$9.20",
+            "hard",
+            False,
+        ),
+        (
+            "Context: Meeting A is Monday at 09:00. Meeting B is Wednesday at "
+            "14:00. Meeting C is Friday at 11:30.\n"
+            "Question: Which meeting is on Wednesday?",
+            "Meeting B",
+            "easy",
+            False,
+        ),
+        (
+            "Context: The trial ends after 14 days. It started on 2026-12-01.\n"
+            "Question: On what date does the trial end?",
+            "2026-12-15",
+            "hard",
+            False,
+        ),
+        (
+            "Context: Sensor readings: north 12, south 8, east 15, west 6 "
+            "(units: requests per second).\n"
+            "Question: Which direction has the highest reading?",
+            "east",
+            "easy",
+            False,
+        ),
+        (
+            "Context: Tickets cost $45 for adults and $20 for children under "
+            "12. Mia is 9 and her father is 40.\n"
+            "Question: How much do their two tickets cost together?",
+            "$65",
+            "hard",
+            True,
+        ),
+        (
+            "Context: The warranty covers parts for 2 years and labor for 1 "
+            "year from the purchase date.\n"
+            "Question: How long is labor covered?",
+            "1 year",
+            "easy",
+            False,
+        ),
+        (
+            "Context: Flight delays today: UA1182 +40 min, BA204 +15 min, "
+            "AF335 on time.\n"
+            "Question: Is flight AF335 delayed?",
+            "no",
+            "easy",
+            False,
+        ),
+        (
+            "Context: The recipe serves 4 and uses 200 g of flour. You need "
+            "to serve 6.\n"
+            "Question: How many grams of flour do you need?",
+            "300 g",
+            "hard",
+            True,
+        ),
+        (
+            "Context: Passwords must be at least 8 characters and contain one "
+            "number.\n"
+            "Question: Is 'sunshine' a valid password?",
+            "no",
+            "easy",
+            False,
+        ),
+        (
+            "Context: Store hours: Mon-Fri 08:00-21:00, Sat 09:00-18:00, "
+            "Sun closed.\n"
+            "Question: Is the store open on Sunday?",
+            "no",
+            "easy",
+            False,
+        ),
+        (
+            "Context: Invoice INV-204 lists: 2 desks at $310 each, 1 lamp at "
+            "$45, and a $12 delivery fee.\n"
+            "Question: What is the invoice total?",
+            "$677",
+            "hard",
+            False,
+        ),
+        (
+            "Context: Class grades: quizzes average 88, midterm 74, final "
+            "92. The syllabus weights quizzes 20%, midterm 30%, final 50%.\n"
+            "Question: What is the midterm weight?",
+            "30%",
+            "hard",
+            True,
+        ),
+        (
+            "Context: Two trains leave the station: Train 12 at 08:15 and "
+            "Train 27 at 08:15. Train 27 arrives 20 minutes later.\n"
+            "Question: Which train arrives later?",
+            "Train 27",
+            "easy",
+            False,
+        ),
+        (
+            "Context: The survey had 240 responses: 96 yes, 120 no, 24 "
+            "unsure.\n"
+            "Question: How many people answered no?",
+            "120",
+            "easy",
+            False,
+        ),
+        (
+            "Context: A battery at 100% lasts 10 hours. It drains 5% per "
+            "hour of standby.\n"
+            "Question: How many hours of standby does a full battery give?",
+            "20 hours",
+            "hard",
+            False,
+        ),
+        (
+            "Context: Package A ships Monday, Package B ships Tuesday, "
+            "Package C ships Wednesday. Standard shipping takes 3 days; "
+            "express takes 1 day.\n"
+            "Question: On which day is Package B shipped?",
+            "Tuesday",
+            "easy",
             False,
         ),
     ],

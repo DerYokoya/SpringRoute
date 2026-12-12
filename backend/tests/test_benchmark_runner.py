@@ -309,10 +309,10 @@ def test_full_benchmark_run_completes_once_and_builds_evidence():
         backoff_seconds=0,
         sleep=lambda _: None,
     )
-    assert len(results) == 14
+    assert len(results) == 28
     assert all(result.status == "done" for result in results)
-    assert len(list(session.scalars(select(EvidenceSummary)))) == 14
-    assert len(list(session.scalars(select(EvaluationRun)))) == 14
+    assert len(list(session.scalars(select(EvidenceSummary)))) == 28
+    assert len(list(session.scalars(select(EvaluationRun)))) == 28
 
     rerun = run_full_benchmarks(
         session,
@@ -321,8 +321,8 @@ def test_full_benchmark_run_completes_once_and_builds_evidence():
         backoff_seconds=0,
         sleep=lambda _: None,
     )
-    assert len(rerun) == 14
-    assert len(list(session.scalars(select(EvaluationRun)))) == 14
+    assert len(rerun) == 28
+    assert len(list(session.scalars(select(EvaluationRun)))) == 28
 
 
 def test_full_benchmark_continues_after_one_evaluation_is_rate_limited():
@@ -335,9 +335,9 @@ def test_full_benchmark_continues_after_one_evaluation_is_rate_limited():
         backoff_seconds=0,
         sleep=lambda _: None,
     )
-    assert len(results) == 14
+    assert len(results) == 28
     assert sum(result.status == "paused" for result in results) == 1
-    assert sum(result.status == "done" for result in results) == 13
+    assert sum(result.status == "done" for result in results) == 27
 
     resumed = run_full_benchmarks(
         session,
@@ -346,5 +346,5 @@ def test_full_benchmark_continues_after_one_evaluation_is_rate_limited():
         backoff_seconds=0,
         sleep=lambda _: None,
     )
-    assert len(resumed) == 14
+    assert len(resumed) == 28
     assert all(result.status == "done" for result in resumed)
