@@ -287,6 +287,7 @@ def build_report(session: Session, run: Run, *, status: str | None = None) -> di
         "run_id": run_ref(run.id),
         "status": status or run.status,
         "outcome": run.outcome,
+        "sample_count": len(run.sample_inputs or []),
         "request": {
             "task_type": task.name if task else None,
             "constraints": {

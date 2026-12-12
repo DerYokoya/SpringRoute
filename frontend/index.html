@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpringRoute</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Spring<span class="leaf">Route</span></div>
+  <div class="run-meta" id="runMeta"></div>
+</header>
+
+<!-- decorative climbing plant -->
+<div class="plant" aria-hidden="true">
+  <svg viewBox="0 0 120 900" preserveAspectRatio="xMidYMin meet" fill="none">
+    <g stroke="#10192C" stroke-width="3" stroke-linecap="round">
+      <!-- main stem -->
+      <path d="M62 6 C 74 130 46 250 60 390 C 72 520 48 650 60 780 C 64 830 72 862 88 884"/>
+      <!-- branches -->
+      <path d="M57 118 C 38 114 26 102 18 88"/>
+      <path d="M63 208 C 84 204 98 192 108 178"/>
+      <path d="M55 330 C 36 326 22 312 14 298"/>
+      <path d="M64 452 C 86 448 100 436 110 422"/>
+      <path d="M54 575 C 34 570 20 556 12 542"/>
+      <path d="M62 700 C 82 696 98 684 108 670"/>
+    </g>
+    <!-- leaves: filled silhouettes -->
+    <g fill="#10192C">
+      <!-- top sprout: two leaves -->
+      <path d="M62 6 C 52 2 44 -2 40 -10 C 50 -8 58 -2 62 6 Z"/>
+      <path d="M62 6 C 72 2 80 -2 84 -10 C 74 -8 66 -2 62 6 Z"/>
+      <!-- leaf at end of each branch -->
+      <path d="M18 88 C 8 84 2 76 -2 66 C 8 68 16 74 20 84 Z"/>
+      <path d="M108 178 C 118 174 124 166 128 156 C 118 158 110 164 106 174 Z"/>
+      <path d="M14 298 C 4 294 -2 286 -6 276 C 4 278 12 284 16 294 Z"/>
+      <path d="M110 422 C 120 418 126 410 130 400 C 120 402 112 408 108 418 Z"/>
+      <path d="M12 542 C 2 538 -4 530 -8 520 C 2 522 10 528 14 538 Z"/>
+      <path d="M108 670 C 118 666 124 658 128 648 C 118 650 110 656 106 666 Z"/>
+      <!-- small leaves along the stem -->
+      <path d="M66 210 C 74 206 80 200 84 192 C 76 194 70 198 66 204 Z"/>
+      <path d="M52 360 C 44 356 38 350 34 342 C 42 344 48 348 52 354 Z"/>
+      <path d="M68 500 C 76 496 82 490 86 482 C 78 484 72 488 68 494 Z"/>
+      <path d="M50 640 C 42 636 36 630 32 622 C 40 624 46 628 50 634 Z"/>
+      <!-- root-like ending -->
+      <path d="M88 884 C 82 892 74 896 66 898 C 74 902 84 900 90 894 Z"/>
+    </g>
+  </svg>
+</div>
+
+<main id="app">
+  <div class="loading" id="loading">Loading…</div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

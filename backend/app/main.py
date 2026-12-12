@@ -5,11 +5,14 @@ import threading
 import time
 from collections import defaultdict, deque
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -37,6 +40,14 @@ from .seed import seed_task_types
 
 
 app = FastAPI(title="SpringRoute", version="1.0.0")
+
+# The plain-HTML frontend is served from a different origin during development.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 STREAM_POLL_SECONDS = 0.25
 STREAM_KEEPALIVE_SECONDS = 10
@@ -384,3 +395,9 @@ def stream_run(run_id: str, session: Session = Depends(get_session)):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# Serve the plain HTML/CSS/JS frontend at /ui when the folder is present.
+_frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+if _frontend_dir.is_dir():
+    app.mount("/ui", StaticFiles(directory=_frontend_dir, html=True), name="ui")
