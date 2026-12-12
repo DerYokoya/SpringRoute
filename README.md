@@ -66,21 +66,46 @@ evaluation runs. See "Running benchmarks" below.
 
 ## Architecture
 
+```mermaid
+flowchart TB
+    subgraph Client["Browser"]
+        UI["/ui — plain HTML/CSS/JS, no build step"]
+    end
+
+    subgraph API["FastAPI — single process"]
+        R1["POST /runs"]
+        R2["GET /runs/{id} · ?format=csv"]
+        R3["GET /runs/{id}/stream — SSE"]
+        R4["GET /runs · /models · /benchmarks · /health"]
+    end
+
+    subgraph Pipeline["Run pipeline — one background thread per run"]
+        S1["analyze_workload"] --> S2["load_evidence"] --> S3["filter_candidates"] --> S4["rank_candidates"] --> S5["execute"] --> S6["check_output"] --> S7["compare_baseline"] --> S8["explain"]
+    end
+
+    DB[("Postgres (prod) / SQLite (dev)<br/>models · price_snapshots · benchmarks<br/>evidence_summaries · runs · decisions<br/>executions · run_events")]
+    GW["OpenRouter gateway"]
+    BR["benchmark_runner.py<br/>offline job — resumable, rate-limit aware"]
+
+    UI --> API
+    R1 --> Pipeline
+    Pipeline -->|"run_events"| DB
+    R3 -->|"replays run_events"| DB
+    R2 --> DB
+    R4 --> DB
+    S2 --> DB
+    S3 --> DB
+    S5 --> GW
+    S6 --> GW
+    BR --> GW
+    BR --> DB
 ```
-frontend/   Plain HTML/CSS/JS, no build step — served by the backend at /ui
-backend/    FastAPI + SQLAlchemy
-  app/main.py         API + SSE stream + static mount
-  app/pipeline.py     the 8-step run pipeline (background thread per run)
-  app/selection.py    filter + rank + energy index (stored evidence only)
-  app/execution.py    real sample execution + single Retry
-  app/check_output.py post-execution warnings (never blocking)
-  app/report.py       report builder + baseline comparison
-  app/benchmark_runner.py  resumable benchmark evaluator
-  app/benchmarks.py   benchmark case data + seeding
-  app/scoring.py      scorers: exact match, field F1, rubric judge
-  app/registry.py     model registry + price snapshots
-  app/models.py       schema (SQLite locally, Postgres in production)
-```
+
+Key modules: `pipeline.py` (the 8 steps above), `selection.py` (filter + rank +
+energy index, stored evidence only), `execution.py` (real samples + single
+Retry), `check_output.py` (warnings only), `report.py` (report + baseline
+comparison), `benchmark_runner.py` + `benchmarks.py` + `scoring.py` (offline
+evidence), `registry.py` (models + price snapshots).
 
 Runs are stored rows; `GET /runs/{id}` rebuilds the same report at any time
 (invariant 8). The live view replays `run_events` over SSE and polls the report
@@ -165,8 +190,6 @@ the scheme changed to `postgresql+psycopg://`).
 | Baseline dollar comparison | Energy index + sensitivity |
 | ![Infeasible run](screenshots/07-infeasible-all-reasons.png) | ![Offline banner](screenshots/08-offline-mode-banner.png) |
 | Infeasible run with every reason | Offline-mode banner |
-| ![Architecture](screenshots/09-architecture-from-spec.png) | |
-| Architecture diagram from SPEC.md | |
 
 ## Docs
 
