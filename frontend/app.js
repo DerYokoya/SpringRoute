@@ -172,28 +172,24 @@ function caseGridHtml(decision, report) {
   return cells;
 }
 
-function metricsHtml(d, report, isSelected, selExecCount) {
+function metricsHtml(d, report, isSelected, selExec) {
   const c = (report.request || {}).constraints || {};
-  let p95;
-  let p95Label = "p95";
-  if (isSelected && selExecCount > 1) {
-    p95 = d.p95_latency_ms;
-    p95Label = "slowest of " + selExecCount;
+  const p95 = d.p95_latency_ms;
+  let value, label = "p95";
+  if (isSelected && selExec && selExec.length > 1) {
+    const lat = selExec.map((e) => e.latency_ms).filter((v) => v != null);
+    value = fmtSecs(lat.length ? Math.max(...lat) : p95);
+    label = "slowest of " + selExec.length;
+  } else if (c.max_latency_ms != null && p95 != null && p95 <= c.max_latency_ms) {
+    value = "Under " + fmtSecs(c.max_latency_ms);
   } else {
-    p95 = d.p95_latency_ms;
-    if (c.max_latency_ms != null && p95 != null && p95 <= c.max_latency_ms) {
-      p95 = "UNDER:" + c.max_latency_ms; // marker
-      p95Label = "p95";
-    }
+    value = fmtSecs(p95);
   }
-  const p95Text = typeof p95 === "string" && p95.startsWith("UNDER:")
-    ? "Under " + fmtSecs(Number(p95.slice(6)))
-    : fmtSecs(p95);
   return `
     <div class="metrics">
       <div class="metric"><div class="value">${fmtMoney(d.estimated_cost_per_request)}</div><div class="label">per request</div></div>
       <div class="metric"><div class="value">${fmtQuality(d.quality_score)}</div><div class="label">quality</div></div>
-      <div class="metric"><div class="value">${p95Text}</div><div class="label">${p95Label}</div></div>
+      <div class="metric"><div class="value">${value}</div><div class="label">${label}</div></div>
     </div>`;
 }
 
@@ -259,9 +255,10 @@ function runnerNote(d, selected, report) {
     if (cc.basis) notes.push(cc.basis);
     return notes.join(" ");
   }
-  if (selected && d.estimated_cost_per_request != null && selected.estimated_cost_per_request != null) {
+  if (selected && selected.estimated_cost_per_request > 0
+      && d.estimated_cost_per_request != null && selected.estimated_cost_per_request != null) {
     const diff = d.estimated_cost_per_request - selected.estimated_cost_per_request;
-    if (diff > 0 && diff < 0.001) {
+    if (diff > 0 && diff < 0.0005) {
       notes.push(`Close call: ${fmtMoney(diff)} more per request. Take it if quality matters more than price.`);
     }
   }
@@ -359,7 +356,7 @@ function renderReport(report) {
             <p class="case-note">${qualityNote}</p>
           </div>
           <div>
-            ${metricsHtml(selected, report, true, selExec.length)}
+            ${metricsHtml(selected, report, true, selExec)}
             <p class="exec-note">${esc(execNoteText(report, selected, executions))}</p>
           </div>
         </div>
@@ -376,6 +373,7 @@ function renderReport(report) {
   const runners = eligible.filter((d) => d !== selected);
   if (runners.length) {
     for (const d of runners) {
+      const note = runnerNote(d, selected, report);
       html += `
         <section class="card result-card">
           <div class="runner-head">
@@ -383,9 +381,9 @@ function renderReport(report) {
               <h3>${esc(d.display_name || d.model_id)}</h3>
               <p class="rc-sub">${esc(runnerSub(d, report))}</p>
             </div>
-            ${metricsHtml(d, report, false, 0)}
+            ${metricsHtml(d, report, false, null)}
           </div>
-          <p class="runner-note">${esc(runnerNote(d, selected, report))}</p>
+          ${note ? `<p class="runner-note">${esc(note)}</p>` : ""}
         </section>`;
     }
   }

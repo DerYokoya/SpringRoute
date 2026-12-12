@@ -5,5 +5,8 @@ __pycache__/
 .venv/
 node_modules/
 *.db
+*.db-shm
+*.db-wal
+*.log
 .pytest_cache/
 dist/
