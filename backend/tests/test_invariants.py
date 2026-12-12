@@ -391,3 +391,213 @@ def test_inv6_evidence_rows_cannot_omit_case_count():
     session.add(EvidenceSummary(model_id=model.id, benchmark_id=benchmark.id, quality_score=Decimal(1), cases_scored=None))
     with pytest.raises(IntegrityError):
         session.commit()
+
+
+# ===== T17: invariants 3, 7 and 8 (end to end through the pipeline) ========
+import json  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+from app import selection as selection_module  # noqa: E402
+from app.models import RunEvent  # noqa: E402
+from app.openrouter import GatewayResult  # noqa: E402
+from app.pipeline import run_pipeline  # noqa: E402
+from app.report import build_report  # noqa: E402
+from tests.test_execution import (  # noqa: E402
+    FIRST,
+    SECOND,
+    ScriptedGateway,
+    _model_id,
+    _rows,
+    _setup,
+)
+
+
+class BilledFailureGateway(ScriptedGateway):
+    """Failed calls still report tokens, as a provider that bills for them would."""
+
+    def complete(self, model_id, messages, **kwargs):
+        result = super().complete(model_id, messages, **kwargs)
+        if result.outcome == "success":
+            return result
+        return GatewayResult(
+            outcome=result.outcome, requested_model=model_id, output=None,
+            input_tokens=1000, output_tokens=100, latency_ms=40, status_code=result.status_code,
+        )
+
+
+class AlwaysFailing(ScriptedGateway):
+    def complete(self, model_id, messages, **kwargs):
+        self.calls.append((model_id, messages[-1]["content"], kwargs))
+        return GatewayResult(outcome="unavailable_rate_limit", requested_model=model_id,
+                             latency_ms=10, status_code=429)
+
+
+def _free_baseline(session):
+    baseline = session.scalar(select(Model).where(Model.is_baseline.is_(True)))
+    baseline.is_free = True
+    session.commit()
+
+
+# ---- Invariant 3: at most one Retry; its cost and latency count -----------
+def test_inv3_every_call_failing_still_means_one_retry_only():
+    session, run = _setup(samples=("a", "b", "c", "d", "e"))
+    gateway = AlwaysFailing()
+    run_pipeline(session, gateway, run)
+    assert len(gateway.calls) == 2  # first attempt + the one Retry
+    assert run.retry_used and run.outcome == "failed"
+    assert {r.attempt for r in _rows(session, run)} == {1, 2}
+
+
+def test_inv3_failures_on_both_models_across_samples_never_cause_a_second_retry():
+    session, run = _setup(samples=("s0", "s1", "s2", "s3", "s4"))
+    gateway = ScriptedGateway({(FIRST, "s0"): "unavailable_call_error", (SECOND, "s3"): "hard_failure"})
+    run_pipeline(session, gateway, run)
+    rows = _rows(session, run)
+    assert run.retry_trigger == "unavailable_call_error" and run.outcome == "failed"
+    assert {r.model_id for r in rows} == {_model_id(session, FIRST), _model_id(session, SECOND)}
+    assert max(r.attempt for r in rows) == 2
+    assert sum(1 for r in rows if r.attempt == 2 and r.sample_index == 0) == 1
+    assert max(r.sample_index for r in rows) == 3  # stopped at the second failure
+
+
+def test_inv3_retry_cost_counts_toward_the_cost_cap_and_the_report_total():
+    session, run = _setup(samples=("s0", "s1"))
+    # FIRST call 0.000095; failed attempt billed 0.000095 + SECOND retry 0.000669 = 0.000764.
+    # A cap of 0.0007 passes the retry alone but not the failed attempt plus the retry.
+    run.max_cost_per_request = Decimal("0.0007")
+    session.commit()
+    report = run_pipeline(session, BilledFailureGateway({(FIRST, "s1"): "unavailable_rate_limit"}), run)
+    final = next(e for e in report["executions"] if e["sample_index"] == 1 and e["attempt"] == 2)
+    failed = next(e for e in report["executions"] if e["sample_index"] == 1 and e["attempt"] == 1)
+    assert final["computed_cost"] == pytest.approx(0.000669)
+    assert failed["constraint_violations"] == []
+    assert final["constraint_violations"] == ["cost_above_max"]  # cumulative, not the retry alone
+    # money spent on the failed attempt is part of the Run's cost
+    assert report["baseline"]["cost_comparison"]["selected_usd"] == pytest.approx(0.000095 * 2 + 0.000669)
+    assert report["outcome"] == "completed" and report["retry"]["used"]  # a violation is a fact, not a trigger
+
+
+def test_inv3_retry_latency_counts_toward_the_latency_cap_through_the_pipeline():
+    session, run = _setup(samples=("s0", "s1"))
+    run.max_latency_ms = 280  # each success is 250 ms; failed attempt 40 ms + retry 250 ms = 290
+    session.commit()
+    report = run_pipeline(session, BilledFailureGateway({(FIRST, "s1"): "unavailable_call_error"}), run)
+    by_key = {(e["sample_index"], e["attempt"]): e["constraint_violations"] for e in report["executions"]}
+    assert by_key[(0, 1)] == [] and by_key[(1, 1)] == []
+    assert by_key[(1, 2)] == ["latency_above_max"]
+    assert any(w["kind"] == "latency_above_max" for w in report["warnings"])
+
+
+def test_inv3_retry_never_uses_a_candidate_that_failed_the_constraints():
+    session, run = _setup(samples=("s0", "s1"))
+    run.max_latency_ms = 150  # FIRST p95 100 ms passes, SECOND p95 200 ms is excluded
+    session.commit()
+    gateway = ScriptedGateway({(FIRST, "s1"): "unavailable_rate_limit"})
+    report = run_pipeline(session, gateway, run)
+    second = next(d for d in report["decisions"] if d["model_id"] == f"m_{_model_id(session, SECOND)}")
+    assert not second["eligible"] and "latency_above_max" in second["exclusion_reasons"]
+    assert report["outcome"] == "failed" and not report["retry"]["used"]
+    assert {call[0] for call in gateway.calls} == {FIRST}
+
+
+# ---- Invariant 7: free Baseline means dollars, never a percentage ---------
+def test_inv7_free_baseline_report_has_dollars_and_no_percentage_anywhere():
+    session, run = _setup(samples=("s0", "s1"))
+    _free_baseline(session)
+    report = run_pipeline(session, ScriptedGateway(), run)
+    cc = report["baseline"]["cost_comparison"]
+    assert report["baseline"]["is_free"] is True
+    assert cc["selected_usd"] is not None and cc["baseline_usd"] is not None
+    assert cc["percent_saving"] is None
+    import re
+    text = report["explanation"]
+    assert not re.search(r"\d\s*%", text) and "% saving" not in text  # no percentage figure
+    assert "Baseline is free" in text  # and it says why
+    stored = json.dumps(run.report)
+    assert '"percent_saving": null' in stored
+    # no other numeric field carries a percentage-like saving
+    assert [k for k in cc if "percent" in k] == ["percent_saving"]
+
+
+def test_inv7_zero_price_baseline_never_yields_a_percentage_even_if_not_flagged_free():
+    session, run = _setup(samples=("s0",))
+    baseline = session.scalar(select(Model).where(Model.is_baseline.is_(True)))
+    snapshot = session.scalar(select(PriceSnapshot).where(PriceSnapshot.model_id == baseline.id))
+    snapshot.input_price_per_mtok = snapshot.output_price_per_mtok = Decimal(0)
+    session.commit()
+    cc = run_pipeline(session, ScriptedGateway(), run)["baseline"]["cost_comparison"]
+    assert cc["baseline_usd"] == 0 and cc["percent_saving"] is None
+
+
+def test_inv7_rule_is_about_free_only_a_paid_baseline_still_gets_a_percentage():
+    session, run = _setup(samples=("s0", "s1"))
+    report = run_pipeline(session, ScriptedGateway(), run)
+    assert report["baseline"]["is_free"] is False
+    assert report["baseline"]["cost_comparison"]["percent_saving"] is not None
+    assert "% saving" in report["explanation"]
+
+
+# ---- Invariant 8: a Run can be explained later ----------------------------
+def test_inv8_run_stores_snapshot_baseline_and_energy_assumptions():
+    session, run = _setup(samples=("s0",))
+    run_pipeline(session, ScriptedGateway(), run)
+    assert run.baseline_model_id is not None and run.baseline_price_snapshot_id is not None
+    assumptions = run.energy_assumptions
+    assert assumptions["size_factors"] == {"small": 1, "medium": 10, "large": 100}
+    assert assumptions["input_weight"] == 0.1 and "formula" in assumptions
+    assert "medium_factor_sensitivity" in assumptions
+    decisions = session.scalars(select(RunCandidateDecision).where(RunCandidateDecision.run_id == run.id)).all()
+    assert decisions and all(d.price_snapshot_id is not None for d in decisions if d.estimated_cost_per_request is not None)
+
+
+def test_inv8_rebuilding_the_report_after_prices_and_assumptions_change_gives_the_same_answer():
+    session, run = _setup(samples=("s0", "s1"))
+    stored = run_pipeline(session, ScriptedGateway(), run)
+    now = datetime.now(timezone.utc)
+    for name in (FIRST, SECOND, "nousresearch/hermes-4-405b"):  # candidates and the Baseline get new prices
+        model = session.scalar(select(Model).where(Model.openrouter_id == name))
+        session.add(PriceSnapshot(model_id=model.id, input_price_per_mtok=Decimal(50),
+                                  output_price_per_mtok=Decimal(50), source="later", captured_at=now))
+    session.commit()
+    selection_module.SIZE_FACTORS["medium"] = Decimal(999)  # a later change to the assumptions
+    try:
+        rebuilt = build_report(session, run, status="done")
+    finally:
+        selection_module.SIZE_FACTORS["medium"] = Decimal(10)
+    assert rebuilt == stored
+
+
+def test_inv8_get_run_serves_the_stored_report_not_a_recomputation(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import sessionmaker
+
+    import app.main as main
+    from app.db import make_engine
+    from tests.test_api import FakeGateway, _body
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'inv8.db'}")
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(main, "SessionLocal", factory)
+    monkeypatch.setattr(main, "STREAM_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(main, "RUNS_PER_HOUR", 0)
+    monkeypatch.setattr(main, "make_gateway", lambda: FakeGateway())
+    with TestClient(main.app) as client:
+        with factory() as session:
+            task = session.scalar(select(TaskType).where(TaskType.name == "classification"))
+            bench = session.scalar(select(Benchmark).where(Benchmark.task_type_id == task.id).order_by(Benchmark.version.desc()))
+            for name in (FIRST, SECOND):
+                model = session.scalar(select(Model).where(Model.openrouter_id == name))
+                session.add(EvidenceSummary(model_id=model.id, benchmark_id=bench.id, quality_score=Decimal("0.97"),
+                                            cases_scored=30, p95_latency_ms=300, mean_input_tokens=Decimal(100),
+                                            mean_output_tokens=Decimal(10), evidence_label="live"))
+            session.commit()
+        run_id = client.post("/runs", json=_body()).json()["run_id"]
+        client.get(f"/runs/{run_id}/stream")
+        before = client.get(f"/runs/{run_id}").json()
+        with factory() as session:
+            for model in session.scalars(select(Model)):
+                session.add(PriceSnapshot(model_id=model.id, input_price_per_mtok=Decimal(77),
+                                          output_price_per_mtok=Decimal(77), source="later",
+                                          captured_at=datetime.now(timezone.utc)))
+            session.commit()
+        assert client.get(f"/runs/{run_id}").json() == before

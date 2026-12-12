@@ -302,14 +302,18 @@ def build_report(session: Session, run: Run, *, status: str | None = None) -> di
         "executions": executions,
         "retry": {"used": run.retry_used, "trigger": run.retry_trigger, "model_id": retry_model},
         "baseline": compare_baseline(session, run),
+        # Read from the assumptions stored on the Run, so later changes to the
+        # constants never rewrite an old explanation (invariant 8).
         "energy": {
             "formula": ENERGY_FORMULA,
             "assumptions": {
-                "factors": {k: int(v) for k, v in SIZE_FACTORS.items()},
-                "input_weight": float(_INPUT_WEIGHT),
+                "factors": assumptions.get(
+                    "size_factors", {k: int(v) for k, v in SIZE_FACTORS.items()}
+                ),
+                "input_weight": assumptions.get("input_weight", float(_INPUT_WEIGHT)),
             },
             "sensitivity": sensitivity,
-            "unit": "relative index, not kWh or CO2",
+            "unit": assumptions.get("unit", "relative index, not kWh or CO2"),
         },
         "warnings": _warnings(executions),
         "infeasible_reasons": infeasible,

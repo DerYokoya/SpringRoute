@@ -124,20 +124,23 @@ def run_pipeline_safely(session_factory, gateway_factory, run_id: int) -> None:
             log.exception("Run %s failed", run_id)
             session.rollback()
             run = session.get(Run, run_id)
+            run.status = "running"  # stays running until the error event and report exist
+            run.outcome = "failed"
+            session.commit()
+            try:
+                make_event_writer(session, run)(
+                    "error",
+                    f"The run could not be completed ({type(exc).__name__}).",
+                    {"error_type": type(exc).__name__},
+                )
+                finalize_report(session, run, status="done")
+            except Exception:  # noqa: BLE001
+                log.exception("Could not finish the failure report for run %s", run_id)
+                session.rollback()
+                run = session.get(Run, run_id)
             run.status = "done"
             run.outcome = "failed"
             session.commit()
-            make_event_writer(session, run)(
-                "error",
-                f"The run could not be completed ({type(exc).__name__}).",
-                {"error_type": type(exc).__name__},
-            )
-            try:
-                finalize_report(session, run, status="done")
-                session.commit()
-            except Exception:  # noqa: BLE001
-                log.exception("Could not build the report for failed run %s", run_id)
-                session.rollback()
         finally:
             if gateway is not None and hasattr(gateway, "close"):
                 gateway.close()

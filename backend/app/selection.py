@@ -349,7 +349,8 @@ def select_candidates(
     ranked = rank_candidates(filtered, run.preference)
     run.energy_assumptions = {
         "formula": "size_factor * (mean_output_tokens + 0.1 * mean_input_tokens)",
-        "size_factors": {"small": 1, "medium": 10, "large": 100},
+        "size_factors": {name: int(value) for name, value in SIZE_FACTORS.items()},
+        "input_weight": float(_INPUT_WEIGHT),
         "medium_factor_sensitivity": energy_sensitivity(ranked),
         "unit": "relative index, not kWh or CO2",
     }
