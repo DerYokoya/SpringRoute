@@ -1,0 +1,37 @@
+# Render Blueprint — deploys the Dockerfile above as a web service.
+#
+# Required env vars (set in the Render dashboard or via `render secrets`):
+#   OPENROUTER_API_KEY  — required for live runs
+#   DATABASE_URL        — REQUIRED in production. SQLite on the container
+#                         filesystem is wiped on every deploy/restart, which
+#                         loses all benchmark evidence. Use Supabase Postgres:
+#                         in the Supabase dashboard go to Connect, copy the
+#                         "Session pooler" string (NOT the direct one — it is
+#                         IPv6 and unreachable from most hosts), and change the
+#                         scheme to postgresql+psycopg:// :
+#                           postgresql+psycopg://postgres.PROJECT_REF:PASSWORD@POOLER_HOST:5432/postgres
+#                         URL-encode the password if it contains @ # / etc.
+#                         (Render Postgres also works but expires after 30
+#                         days; a Render persistent disk needs a paid plan.)
+# Optional:
+#   OFFLINE=1           — serve saved results only, no live runs
+#   RUNS_PER_HOUR=30    — per-IP run limiter (0 disables)
+#
+# Free web services sleep when idle; the first request after sleep takes
+# ~30-60s. Warm the URL before demos.
+
+services:
+  - type: web
+    name: springroute
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: OFFLINE
+        value: "0"
+      - key: RUNS_PER_HOUR
+        value: "30"

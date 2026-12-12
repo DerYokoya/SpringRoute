@@ -1,8 +1,9 @@
 /* SpringRoute frontend — plain JS, no build step.
  *
  * URL params:
- *   ?run=run_N   load a real run from the API (default API: http://localhost:8000)
- *   ?api=URL     override API base
+ *   ?run=run_N   load a real run from the API
+ *   ?api=URL     override API base (default: same origin when served over
+ *                http(s), e.g. /ui on the backend; localhost:8000 from file://)
  *   ?new=1       show the setup form (&model=m_N pre-selects one model,
  *                &from=run_N pre-fills limits and preference from an earlier run)
  *   ?demo=KIND   preview a state without a backend: infeasible, failed,
@@ -13,7 +14,8 @@
 "use strict";
 
 const params = new URLSearchParams(location.search);
-const API = params.get("api") || "http://localhost:8000";
+const API = params.get("api") ||
+  (location.protocol.startsWith("http") ? "" : "http://localhost:8000");
 const RUN_ID = params.get("run") || null;
 
 const $ = (sel, el = document) => el.querySelector(sel);
