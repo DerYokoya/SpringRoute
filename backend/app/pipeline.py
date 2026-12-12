@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 from typing import Callable
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .check_output import check_outputs
@@ -22,33 +24,28 @@ PIPELINE_STEPS = (
     "explain",
 )
 
+log = logging.getLogger(__name__)
+
 EventEmitter = Callable[[str, str, dict | None], None]
 
 
 def make_event_writer(session: Session, run: Run) -> EventEmitter:
+    """Writes one run_events row per call and commits it, so a live stream sees it."""
+
     def emit(step: str, message: str, payload: dict | None = None) -> None:
-        next_sequence = (
-            max(
-                (
-                    event.sequence
-                    for event in session.query(RunEvent)
-                    .filter(RunEvent.run_id == run.id)
-                    .all()
-                ),
-                default=0,
-            )
-            + 1
+        last = session.scalar(
+            select(func.max(RunEvent.sequence)).where(RunEvent.run_id == run.id)
         )
         session.add(
             RunEvent(
                 run_id=run.id,
-                sequence=next_sequence,
+                sequence=(last or 0) + 1,
                 step=step,
                 message=message,
                 payload=payload or {},
             )
         )
-        session.flush()
+        session.commit()
 
     return emit
 
@@ -92,13 +89,55 @@ def run_pipeline(
         {"eligible_count": len(eligible), "preference": run.preference},
     )
 
-    execute_summary = execute_run(session, gateway, run, emit=writer)
+    execute_run(session, gateway, run, emit=writer)
+    # execute_run marks the Run done; keep it `running` until the report exists so a
+    # live stream never ends before the check, comparison and explanation steps.
+    run.status = "running"
     check_outputs(session, gateway, run, emit=writer)
 
-    report = finalize_report(session, run, emit=writer)
+    report = finalize_report(session, run, emit=writer, status="done")
+    run.status = "done"
     session.commit()
     return report
 
 
 execute_pipeline = run_pipeline
 
+
+def run_pipeline_safely(session_factory, gateway_factory, run_id: int) -> None:
+    """Background entry point: never leaves a Run stuck in `running`.
+
+    Any failure ends the Run as `failed` with a visible `error` event. Details
+    go to the server log, not the event stream.
+    """
+    gateway = None
+    with session_factory() as session:
+        run = session.get(Run, run_id)
+        if run is None:
+            return
+        try:
+            run.status = "running"
+            session.commit()
+            gateway = gateway_factory()
+            run_pipeline(session, gateway, run)
+        except Exception as exc:  # noqa: BLE001 - boundary: report, don't crash the thread
+            log.exception("Run %s failed", run_id)
+            session.rollback()
+            run = session.get(Run, run_id)
+            run.status = "done"
+            run.outcome = "failed"
+            session.commit()
+            make_event_writer(session, run)(
+                "error",
+                f"The run could not be completed ({type(exc).__name__}).",
+                {"error_type": type(exc).__name__},
+            )
+            try:
+                finalize_report(session, run, status="done")
+                session.commit()
+            except Exception:  # noqa: BLE001
+                log.exception("Could not build the report for failed run %s", run_id)
+                session.rollback()
+        finally:
+            if gateway is not None and hasattr(gateway, "close"):
+                gateway.close()

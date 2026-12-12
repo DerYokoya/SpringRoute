@@ -257,7 +257,7 @@ def explain(report: dict, names: dict[str, str]) -> str:
     return " ".join(parts)
 
 
-def build_report(session: Session, run: Run) -> dict:
+def build_report(session: Session, run: Run, *, status: str | None = None) -> dict:
     task = session.get(TaskType, run.task_type_id)
     names = {m.id: m.display_name for m in session.scalars(select(Model))}
     decisions = list(
@@ -285,7 +285,7 @@ def build_report(session: Session, run: Run) -> dict:
 
     report = {
         "run_id": run_ref(run.id),
-        "status": run.status,
+        "status": status or run.status,
         "outcome": run.outcome,
         "request": {
             "task_type": task.name if task else None,
@@ -318,10 +318,12 @@ def build_report(session: Session, run: Run) -> dict:
     return report
 
 
-def finalize_report(session: Session, run: Run, *, emit: Emit | None = None) -> dict:
+def finalize_report(
+    session: Session, run: Run, *, emit: Emit | None = None, status: str | None = None
+) -> dict:
     """compare_baseline then explain; stores the report on the Run."""
     compare_baseline(session, run, emit=emit)
-    report = build_report(session, run)
+    report = build_report(session, run, status=status)
     run.report = report
     if emit:
         emit("explain", report["explanation"], {"run_id": report["run_id"]})

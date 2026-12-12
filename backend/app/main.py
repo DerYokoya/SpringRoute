@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from collections import defaultdict, deque
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .benchmarks import seed_benchmarks
-from .config import OFFLINE, OPENROUTER_API_KEY
+from .config import OFFLINE, OPENROUTER_API_KEY, RUNS_PER_HOUR
 from .db import SessionLocal, ensure_schema
 from .models import (
     Benchmark,
@@ -25,13 +30,83 @@ from .models import (
     TaskType,
 )
 from .openrouter import OpenRouterClient
-from .pipeline import run_pipeline
+from .pipeline import run_pipeline_safely
 from .registry import latest_price_snapshot, seed_registry
 from .report import build_report
 from .seed import seed_task_types
 
 
 app = FastAPI(title="SpringRoute", version="1.0.0")
+
+STREAM_POLL_SECONDS = 0.25
+STREAM_KEEPALIVE_SECONDS = 10
+STREAM_MAX_SECONDS = 15 * 60
+
+
+def _error(status: int, code: str, message: str, details: dict | None = None) -> JSONResponse:
+    body = {"code": code, "message": message}
+    if details:
+        body["details"] = details
+    return JSONResponse(status_code=status, content={"error": body})
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(_request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else {}
+    location = [str(part) for part in first.get("loc", ()) if part != "body"]
+    message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
+    field = ".".join(location)
+    return _error(422, "validation_error", f"{field}: {message}" if field else message,
+                  {"field": field} if field else None)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(_request: Request, exc: StarletteHTTPException):
+    if isinstance(exc.detail, dict) and "code" in exc.detail:
+        return _error(exc.status_code, exc.detail["code"], exc.detail.get("message", ""),
+                      exc.detail.get("details"))
+    if exc.status_code == 404:
+        return _error(404, "not_found", "Not found" if exc.detail in (None, "Not Found") else str(exc.detail))
+    return _error(exc.status_code, "internal", str(exc.detail))
+
+
+@app.exception_handler(Exception)
+async def _unexpected_error(_request: Request, _exc: Exception):
+    return _error(500, "internal", "Something went wrong on our side.")
+
+
+class _RunLimiter:
+    """Per-client sliding window for POST /runs (public demo budget protection)."""
+
+    def __init__(self) -> None:
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, client: str, limit: int, now: float | None = None) -> bool:
+        if limit <= 0:
+            return True
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            hits = self._hits[client]
+            while hits and now - hits[0] > 3600:
+                hits.popleft()
+            if len(hits) >= limit:
+                return False
+            hits.append(now)
+            return True
+
+
+run_limiter = _RunLimiter()
+
+
+def make_gateway():
+    if not OPENROUTER_API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not configured")
+    return OpenRouterClient(OPENROUTER_API_KEY)
+
+
+def start_background(target, *args) -> None:
+    threading.Thread(target=target, args=args, daemon=True).start()
 
 
 class Constraints(BaseModel):
@@ -50,13 +125,19 @@ class RunRequest(BaseModel):
     preference: Literal["cost_first", "latency_first", "energy_first"] = "cost_first"
     allow_list: list[str] | None = None
 
-    @model_validator(mode="after")
-    def validate_samples(self) -> "RunRequest":
-        if any(not sample.strip() for sample in self.sample_inputs):
+    @field_validator("sample_inputs")
+    @classmethod
+    def _no_blank_samples(cls, samples: list[str]) -> list[str]:
+        if any(not sample.strip() for sample in samples):
             raise ValueError("sample_inputs cannot contain blank samples")
-        if self.allow_list is not None and any(not model_id.strip() for model_id in self.allow_list):
+        return samples
+
+    @field_validator("allow_list")
+    @classmethod
+    def _no_blank_model_ids(cls, model_ids: list[str] | None) -> list[str] | None:
+        if model_ids is not None and any(not model_id.strip() for model_id in model_ids):
             raise ValueError("allow_list cannot contain blank model ids")
-        return self
+        return model_ids
 
 
 def get_session():
@@ -73,7 +154,7 @@ def _sse_payload(event_name: str, payload: dict) -> str:
 
 @app.on_event("startup")
 def startup() -> None:
-    ensure_schema()
+    ensure_schema(SessionLocal.kw["bind"])
     with SessionLocal() as session:
         seed_registry(session)
         seed_task_types(session)
@@ -184,7 +265,13 @@ def list_benchmarks(session: Session = Depends(get_session)):
 
 
 @app.post("/runs", status_code=201)
-def create_run(request: RunRequest, session: Session = Depends(get_session)):
+def create_run(request: RunRequest, http_request: Request, session: Session = Depends(get_session)):
+    client = http_request.client.host if http_request.client else "unknown"
+    if not run_limiter.allow(client, RUNS_PER_HOUR):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "Too many runs from this client. Try again later."},
+        )
     task = session.scalar(select(TaskType).where(TaskType.name == request.task_type))
     if task is None:
         raise HTTPException(
@@ -217,25 +304,15 @@ def create_run(request: RunRequest, session: Session = Depends(get_session)):
     session.add(run)
     session.commit()
 
-    if OFFLINE:
-        return {
-            "run_id": f"run_{run.id}",
-            "status": "queued",
-            "stream_url": f"/runs/run_{run.id}/stream",
-            "offline": True,
-        }
-
-    gateway = OpenRouterClient(OPENROUTER_API_KEY)
-    try:
-        run_pipeline(session, gateway, run)
-    finally:
-        gateway.close()
-
-    return {
+    response = {
         "run_id": f"run_{run.id}",
-        "status": run.status,
+        "status": "queued",
         "stream_url": f"/runs/run_{run.id}/stream",
     }
+    if OFFLINE:  # T19 serves saved results; live runs are not started
+        return {**response, "offline": True}
+    start_background(run_pipeline_safely, SessionLocal, make_gateway, run.id)
+    return response
 
 
 def _parse_run_id(run_id: str) -> int:
@@ -261,31 +338,46 @@ def get_run(run_id: str, session: Session = Depends(get_session)):
 @app.get("/runs/{run_id}/stream")
 def stream_run(run_id: str, session: Session = Depends(get_session)):
     numeric_id = _parse_run_id(run_id)
-    run = session.get(Run, numeric_id)
-    if run is None:
+    if session.get(Run, numeric_id) is None:
         raise HTTPException(status_code=404, detail="Run not found")
 
-    events = list(
-        session.scalars(
-            select(RunEvent)
-            .where(RunEvent.run_id == numeric_id)
-            .order_by(RunEvent.sequence)
-        )
-    )
-
     def generate():
-        for event in events:
-            yield _sse_payload("step", {
-                "sequence": event.sequence,
-                "step": event.step,
-                "message": event.message,
-                "payload": event.payload,
-                "timestamp": event.timestamp.isoformat(),
-            })
-        yield _sse_payload("done", {
-            "run_id": run_id,
-            "outcome": run.outcome,
-        })
+        """Replays stored events, then follows new ones until the Run is done."""
+        last_sequence = 0
+        started = last_sent = time.monotonic()
+        while True:
+            with SessionLocal() as poll:
+                events = list(
+                    poll.scalars(
+                        select(RunEvent)
+                        .where(RunEvent.run_id == numeric_id, RunEvent.sequence > last_sequence)
+                        .order_by(RunEvent.sequence)
+                    )
+                )
+                run = poll.get(Run, numeric_id)
+                finished = run.status == "done"
+                outcome = run.outcome
+                queued_offline = OFFLINE and run.status == "queued"
+            for event in events:
+                last_sequence = event.sequence
+                last_sent = time.monotonic()
+                yield _sse_payload("step", {
+                    "sequence": event.sequence,
+                    "step": event.step,
+                    "message": event.message,
+                    "payload": event.payload,
+                    "timestamp": event.timestamp.isoformat(),
+                })
+            if (finished and not events) or queued_offline:
+                yield _sse_payload("done", {"run_id": run_id, "outcome": outcome or "failed"})
+                return
+            if time.monotonic() - started > STREAM_MAX_SECONDS:
+                yield _sse_payload("done", {"run_id": run_id, "outcome": outcome or "failed"})
+                return
+            if time.monotonic() - last_sent > STREAM_KEEPALIVE_SECONDS:
+                last_sent = time.monotonic()
+                yield ": keepalive\n\n"
+            time.sleep(STREAM_POLL_SECONDS)
 
     return StreamingResponse(
         generate(),
