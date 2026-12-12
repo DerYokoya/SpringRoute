@@ -59,6 +59,11 @@ def judge_messages(rubric: str, source: str, summary: str) -> list[dict[str, str
 
 def parse_judge_score(output: str) -> Decimal:
     value = output.strip()
+    if value.startswith("```") and value.endswith("```"):
+        value = value[3:-3].strip()
+        if "\n" in value:
+            first, _, rest = value.partition("\n")
+            value = rest if first.casefold() in ("json", "text") else first
     if re.fullmatch(r"[0-4]", value) is None:
         raise ValueError("Judge response must be exactly one integer from 0 to 4")
     return Decimal(value) / Decimal(4)

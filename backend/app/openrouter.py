@@ -233,6 +233,10 @@ class OpenRouterClient:
         choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
         message = choice.get("message") if isinstance(choice, dict) else None
         output = self._completion_text(message)
+        if output is None and isinstance(choice, dict):
+            text = choice.get("text")
+            if isinstance(text, str):
+                output = text
         usage = self._usage(data)
         if output is None or not output.strip():
             return GatewayResult(
