@@ -623,6 +623,51 @@ form.setup .model-picks[aria-invalid="true"] { padding: 6px; }
 .hist-outcome.failed { color: #b42318; }
 .hist-outcome.running, .hist-outcome.queued { color: #93370d; }
 
+/* ---------- sample outputs ---------- */
+
+.so-card { padding: 14px 16px; }
+.so-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 10px;
+}
+.so-num {
+  font-family: var(--disp);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.so-meta { font-size: 11.5px; color: var(--sub); text-align: right; }
+.so-block + .so-block { margin-top: 10px; }
+.so-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sub);
+  margin-bottom: 4px;
+}
+.so-text {
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+.so-in { color: var(--sub); background: var(--panel); padding: 8px 10px; }
+.so-warn {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #93370d;
+  background: #fffaf0;
+  border-left: 3px solid #f79009;
+  padding: 6px 10px;
+}
+
 /* ---------- benchmark evidence ---------- */
 
 .ev-badge {

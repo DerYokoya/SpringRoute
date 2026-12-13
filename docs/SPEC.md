@@ -364,7 +364,7 @@ data: {"run_id": "run_123", "outcome": "completed"}
   "run_id": "run_123",
   "status": "done",
   "outcome": "completed",
-  "request": { "task_type": "summarization", "constraints": {}, "preference": "energy_first", "allow_list": null },
+  "request": { "task_type": "summarization", "workload_template": "Summarize: {{input}}", "sample_inputs": ["..."], "constraints": {}, "preference": "energy_first", "allow_list": null },
   "selected_model_id": "m_4",
   "decisions": [
     {

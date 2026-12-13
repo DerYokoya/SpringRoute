@@ -330,6 +330,8 @@ def build_report(session: Session, run: Run, *, status: str | None = None) -> di
         "sample_count": len(run.sample_inputs or []),
         "request": {
             "task_type": task.name if task else None,
+            "workload_template": run.workload_template,
+            "sample_inputs": list(run.sample_inputs or []),
             "constraints": {
                 "min_quality": _num(run.min_quality),
                 "max_cost_per_request": _num(run.max_cost_per_request),

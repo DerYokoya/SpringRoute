@@ -309,6 +309,63 @@ function execNoteText(report, selected, executions) {
   return note;
 }
 
+/* Per-sample input/output cards for a finished run. Shows the latest attempt
+ * per sample, whichever model produced it (Retry moves later samples on). */
+function sampleOutputsHtml(report, nSamples) {
+  const req = report.request || {};
+  let template = req.workload_template || "";
+  let inputs = req.sample_inputs || [];
+  if (!inputs.length) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(REQ_KEY(report.run_id)) || "null");
+      if (saved) {
+        template = template || saved.workload_template || "";
+        inputs = saved.sample_inputs || [];
+      }
+    } catch { /* prefill data is best-effort */ }
+  }
+  const bySample = new Map();
+  for (const e of report.executions || []) {
+    const cur = bySample.get(e.sample_index);
+    if (!cur || e.attempt > cur.attempt) bySample.set(e.sample_index, e);
+  }
+  const cards = [];
+  for (let i = 0; i < nSamples; i++) {
+    const e = bySample.get(i);
+    if (!e) continue;
+    const sample = inputs[i] || "";
+    const prompt = template
+      ? (template.includes("{{input}}")
+        ? template.split("{{input}}").join(sample)
+        : template + "\n" + sample)
+      : sample;
+    const meta = [nameFromReport(report, e.model_id)];
+    if (e.attempt > 1) meta.push(`attempt ${e.attempt}`);
+    meta.push(fmtSecs(e.latency_ms));
+    if (e.computed_cost != null) meta.push(fmtMoney(e.computed_cost));
+    if (e.judge_score != null) meta.push(`judge ${fmtQuality(e.judge_score)}`);
+    const warnBits = [];
+    if (e.warning) warnBits.push(e.warning);
+    for (const v of e.constraint_violations || []) {
+      warnBits.push(`Observed value breached the cap (${WARN_KIND_TEXT[v] || v}).`);
+    }
+    if (e.cost_check === "mismatch") {
+      warnBits.push("Computed cost differs from the provider-reported cost.");
+    }
+    const out = e.outcome === "success" && e.output
+      ? e.output
+      : `${failCause(e.outcome).tile}: ${failCause(e.outcome).text}.`;
+    cards.push(`
+      <div class="card so-card">
+        <div class="so-head"><span class="so-num">Sample ${i + 1}</span><span class="so-meta">${esc(meta.join(" · "))}</span></div>
+        ${prompt ? `<div class="so-block"><div class="so-label">Input</div><div class="so-text so-in">${esc(prompt)}</div></div>` : ""}
+        <div class="so-block"><div class="so-label">Output</div><div class="so-text">${esc(out)}</div></div>
+        ${warnBits.length ? `<div class="so-warn">${warnBits.map((w) => esc(w)).join(" · ")}</div>` : ""}
+      </div>`);
+  }
+  return cards.length ? `<div class="section-title">Sample outputs</div>${cards.join("")}` : "";
+}
+
 function energyNoteHtml(report, selected, baseDecision) {
   const energy = report.energy || {};
   if (selected.energy_index == null && !(baseDecision && baseDecision.energy_index != null)) return "";
@@ -923,6 +980,10 @@ function renderReport(report) {
       title: "No model was selected",
       text: "The run is marked complete but no candidate is recorded as selected. The candidate list below still shows what was evaluated.",
     });
+  }
+
+  if (outcome !== "infeasible" && executions.length) {
+    html += sampleOutputsHtml(report, nSamples);
   }
 
   // runner-ups
