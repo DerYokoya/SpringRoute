@@ -575,6 +575,8 @@ form.setup .field-error {
   line-height: 1.45;
 }
 form.setup .field-hint { text-transform: none; letter-spacing: normal; font-weight: 400; }
+/* reserved line so appearing hints never shift the layout */
+form.setup .hint-slot { display: block; min-height: 1.25em; }
 form.setup [aria-invalid="true"] { border-color: #d92d20; outline: 2px solid rgba(217, 45, 32, 0.18); }
 form.setup .model-picks[aria-invalid="true"] { padding: 6px; }
 .field-group { display: grid; gap: 6px; }

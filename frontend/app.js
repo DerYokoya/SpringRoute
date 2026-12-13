@@ -1391,7 +1391,7 @@ async function showSetup() {
       <label>Workload template
         <textarea name="workload_template" data-field="workload_template" aria-describedby="err-workload_template hint-template" placeholder="Summarize this support conversation in 3 bullet points:&#10;{{input}}">Summarize this support conversation in 3 bullet points:
 {{input}}</textarea>
-        <span class="field-hint hidden" id="hint-template"></span>
+        <span class="field-hint hint-slot" id="hint-template"></span>
         ${err("workload_template")}
       </label>
       <label>Sample inputs (one per line, 5–10)
@@ -1403,7 +1403,7 @@ async function showSetup() {
         <label>Min quality (0–1)<input type="number" name="min_quality" data-field="min_quality" aria-describedby="err-min_quality" min="0" max="1" step="0.01" placeholder="0.80">${err("min_quality")}</label>
         <label>Max cost / request ($)<input type="number" name="max_cost" data-field="max_cost" aria-describedby="err-max_cost" min="0" step="0.0001" placeholder="0.0005">${err("max_cost")}</label>
         <label>Max latency (ms)<input type="number" name="max_latency" data-field="max_latency" aria-describedby="err-max_latency hint-latency" min="0" step="100" placeholder="5000">
-          <span class="field-hint hidden" id="hint-latency"></span>${err("max_latency")}</label>
+          <span class="field-hint hint-slot" id="hint-latency"></span>${err("max_latency")}</label>
       </div>
       <label>Preference
         <select name="preference" data-field="preference">
@@ -1454,16 +1454,14 @@ async function showSetup() {
     const n = parseSamples(f.elements.samples.value).length;
     $("#hint-samples").textContent = `${n} sample${n === 1 ? "" : "s"}. ${n >= 5 && n <= 10 ? "Good." : "Need 5–10."}`;
     const t = $("#hint-template");
-    if (f.elements.workload_template.value.trim() && !f.elements.workload_template.value.includes("{{input}}")) {
-      t.textContent = "No {{input}} placeholder: each sample will be added on a new line after your template.";
-      t.classList.remove("hidden");
-    } else t.classList.add("hidden");
+    t.textContent = f.elements.workload_template.value.trim() && !f.elements.workload_template.value.includes("{{input}}")
+      ? "No {{input}} placeholder: each sample will be added on a new line after your template."
+      : "";
     const lat = $("#hint-latency");
     const ms = Number(f.elements.max_latency.value);
-    if (f.elements.max_latency.value !== "" && Number.isFinite(ms) && ms > 0 && ms < 100) {
-      lat.textContent = `That is ${ms} ms. Latency is in milliseconds: 5000 is 5 s.`;
-      lat.classList.remove("hidden");
-    } else lat.classList.add("hidden");
+    lat.textContent = f.elements.max_latency.value !== "" && Number.isFinite(ms) && ms > 0 && ms < 100
+      ? `That is ${ms} ms. Latency is in milliseconds: 5000 is 5 s.`
+      : "";
   };
   updateHints();
   f.addEventListener("input", (ev) => {
