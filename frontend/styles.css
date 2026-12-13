@@ -529,7 +529,7 @@ form.setup input:focus, form.setup textarea:focus, form.setup select:focus {
   border-color: var(--navy);
 }
 form.setup textarea { min-height: 110px; resize: vertical; font-family: var(--body); }
-.constraint-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.constraint-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: start; }
 @media (max-width: 640px) { .constraint-grid { grid-template-columns: 1fr; } }
 .model-picks { display: grid; gap: 6px; max-height: 220px; overflow: auto; }
 .model-picks label {
