@@ -6,6 +6,7 @@
  *                http(s), e.g. /ui on the backend; localhost:8000 from file://)
  *   ?new=1       show the setup form (&model=m_N pre-selects one model,
  *                &from=run_N pre-fills limits and preference from an earlier run)
+ *   ?evidence=1  show stored benchmark evidence per task type and model
  *   ?demo=KIND   preview a state without a backend: infeasible, failed,
  *                retry, empty, running, lost
  *   no params    shows a demo report matching the greenhouse-floor design
@@ -484,7 +485,7 @@ async function showHistory() {
         <h1 class="page-title">Run history</h1>
         <p class="subtitle">Every run this server has evaluated, newest first.</p>
       </div>
-      <div class="actions"><button class="btn primary" id="newRunBtn">New run</button></div>
+      <div class="actions"><button class="btn" id="evBtn">Evidence</button><button class="btn primary" id="newRunBtn">New run</button></div>
     </div>`;
 
   if (!runs.length) {
@@ -520,6 +521,8 @@ async function showHistory() {
   $("#app").innerHTML = html;
   const newBtn = $("#newRunBtn");
   if (newBtn) newBtn.onclick = () => { location.search = "?new=1"; };
+  const evBtn = $("#evBtn");
+  if (evBtn) evBtn.onclick = () => { location.search = "?evidence=1"; };
   for (const tr of $("#app").querySelectorAll("tr[data-run]")) {
     tr.onclick = () => { location.search = "?run=" + encodeURIComponent(tr.dataset.run); };
     tr.onkeydown = (ev) => { if (ev.key === "Enter") tr.onclick(); };
@@ -544,6 +547,117 @@ async function downloadCsv(runId, btn) {
     btn.textContent = "Export failed — retry";
   }
   setTimeout(() => { btn.disabled = false; btn.textContent = label; }, 2000);
+}
+
+/* ---------- benchmark evidence ---------- */
+
+const SCORER_LABEL = {
+  exact_match: "Exact match",
+  field_f1: "Field F1",
+  judge_rubric: "Rubric judge",
+};
+const EVIDENCE_LABEL = {
+  live: "Live run",
+  spot_checked: "Spot-checked",
+};
+
+async function showEvidence() {
+  setRunMeta("benchmark evidence", "");
+  $("#app").innerHTML = `<div class="loading">Loading benchmark evidence…</div>`;
+  let payload;
+  try {
+    payload = await apiFetch("/benchmarks");
+  } catch (err) {
+    const fe = friendlyApiError(err);
+    $("#app").innerHTML = noticeHtml({
+      tone: "bad", title: fe.title, text: fe.text,
+      actions: [{ id: "reload", label: "Try again", primary: true }, { id: "newRun", label: "New run" }],
+    });
+    wire($("#app"), {
+      reload: () => location.reload(),
+      newRun: () => { location.search = "?new=1"; },
+    });
+    return;
+  }
+  await loadLookups();
+
+  const tasks = payload.task_types || [];
+  let html = `
+    <div class="title-row">
+      <div>
+        <h1 class="page-title">Benchmark evidence</h1>
+        <p class="subtitle">What the agent decides on: stored benchmark results per model and task type. Generated offline by real model calls — never re-run during a live run.</p>
+      </div>
+      <div class="actions">
+        <button class="btn" id="histBtn">History</button>
+        <button class="btn primary" id="newRunBtn">New run</button>
+      </div>
+    </div>`;
+
+  if (!tasks.length) {
+    html += emptyStateHtml({
+      title: "No benchmarks yet",
+      text: "Run the benchmark job on the server to generate evidence, then reload this page.",
+      actions: [{ id: "reload", label: "Reload", primary: true }],
+    });
+  }
+
+  for (const t of tasks) {
+    const scorer = SCORER_LABEL[t.scorer_kind] || t.scorer_kind || "—";
+    const bm = t.benchmark;
+    const head = `
+      <div class="rc-head">
+        <div>
+          <h2>${esc(t.name)}</h2>
+          <p class="rc-sub">${esc(scorer)}${bm ? ` · ${bm.case_count} cases · benchmark v${bm.version}` : " · no benchmark yet"}</p>
+        </div>
+      </div>`;
+    const rows = (t.evidence || [])
+      .slice()
+      .sort((a, b) => ((b.quality_score ?? -1) - (a.quality_score ?? -1))
+        || ((b.cases_scored ?? 0) - (a.cases_scored ?? 0)));
+    if (!bm || !rows.length) {
+      const note = !bm
+        ? "This task type has no benchmark, so it cannot be used for runs yet."
+        : "The benchmark exists but no evaluation evidence has been stored yet.";
+      html += `<section class="card" style="margin-top:18px;padding:16px 18px">${head}<p class="case-note">${note}</p></section>`;
+      continue;
+    }
+    const body = rows.map((e) => {
+      const m = MODELS[e.model_id] || {};
+      const name = m.display_name || e.model_id;
+      const base = m.is_baseline ? ` <span class="ev-badge other">baseline</span>` : "";
+      const label = e.evidence_label || "";
+      const lblCls = EVIDENCE_LABEL[label] ? label : "other";
+      const lblText = EVIDENCE_LABEL[label] || label || "—";
+      const when = e.computed_at ? new Date(e.computed_at).toLocaleString() : "—";
+      return `<tr>
+        <td class="hist-id">${esc(name)}${base}</td>
+        <td>${e.quality_score != null ? fmtQuality(e.quality_score) : "—"}</td>
+        <td>${e.cases_scored ?? "—"}</td>
+        <td><span class="ev-badge ${lblCls}">${esc(lblText)}</span></td>
+        <td class="hist-lim">${esc(when)}</td>
+      </tr>`;
+    }).join("");
+    html += `
+      <section class="card hist-card" style="margin-top:18px">
+        <div style="padding:14px 16px 0">${head}</div>
+        <table class="hist-table" style="margin-top:8px">
+          <thead><tr><th>Model</th><th>Quality</th><th>Cases scored</th><th>Evidence</th><th>Computed</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </section>`;
+  }
+
+  $("#app").innerHTML = html;
+  const histBtn = $("#histBtn");
+  if (histBtn) histBtn.onclick = () => { location.search = "?history=1"; };
+  const newBtn = $("#newRunBtn");
+  if (newBtn) newBtn.onclick = () => { location.search = "?new=1"; };
+  wire($("#app"), {
+    reload: () => location.reload(),
+    newRun: () => { location.search = "?new=1"; },
+  });
 }
 
 /* ---------- failure, infeasible and notice helpers (T20) ---------- */
@@ -741,6 +855,7 @@ function renderReport(report) {
       <div class="actions">
         <button class="btn" id="csvBtn">Export CSV</button>
         <button class="btn" id="histBtn">History</button>
+        <button class="btn" id="evBtn">Evidence</button>
         <button class="btn" id="copyBtn">Copy summary</button>
         <button class="btn primary" id="newRunBtn">New run</button>
       </div>
@@ -862,6 +977,8 @@ function renderReport(report) {
   if (csvBtn) csvBtn.onclick = () => downloadCsv(report.run_id, csvBtn);
   const histBtn = $("#histBtn");
   if (histBtn) histBtn.onclick = () => { location.search = "?history=1"; };
+  const evBtn = $("#evBtn");
+  if (evBtn) evBtn.onclick = () => { location.search = "?evidence=1"; };
   const copyBtn = $("#copyBtn");
   if (copyBtn) copyBtn.onclick = () => copySummary(report);
   const newBtn = $("#newRunBtn");
@@ -1262,7 +1379,7 @@ async function showSetup() {
   $("#app").innerHTML = `
     <h1 class="page-title">New run</h1>
     <p class="subtitle">Define a workload, set hard limits, and let the agent pick the smallest suitable model.</p>
-    <div class="actions" style="padding-top:0;margin:10px 0 0"><button class="btn" id="histBtn">History</button></div>
+    <div class="actions" style="padding-top:0;margin:10px 0 0"><button class="btn" id="histBtn">History</button><button class="btn" id="evBtn">Evidence</button></div>
     ${prefill ? `<p class="field-hint" style="margin-top:14px">${prefill.found
       ? `Pre-filled from ${esc(fromId)}. Change a limit and run again.${prefill.sample_inputs ? "" : " Its sample inputs were not kept in this browser, so paste them again."}`
       : `Could not load ${esc(fromId)} to pre-fill the form.`}</p>` : ""}
@@ -1312,6 +1429,8 @@ async function showSetup() {
   const f = $("#runForm");
   const histBtn = $("#histBtn");
   if (histBtn) histBtn.onclick = () => { location.search = "?history=1"; };
+  const evBtn = $("#evBtn");
+  if (evBtn) evBtn.onclick = () => { location.search = "?evidence=1"; };
   if (prefill && prefill.found) {
     if (prefill.task_type && taskTypes.includes(prefill.task_type)) f.elements.task_type.value = prefill.task_type;
     const k = prefill.constraints || {};
@@ -1593,6 +1712,8 @@ function demoReport(kind) {
     await loadRun(RUN_ID);
   } else if (params.get("history")) {
     await showHistory();
+  } else if (params.get("evidence")) {
+    await showEvidence();
   } else if (params.get("new") === "1") {
     await showSetup();
   } else {

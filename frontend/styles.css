@@ -621,6 +621,21 @@ form.setup .model-picks[aria-invalid="true"] { padding: 6px; }
 .hist-outcome.failed { color: #b42318; }
 .hist-outcome.running, .hist-outcome.queued { color: #93370d; }
 
+/* ---------- benchmark evidence ---------- */
+
+.ev-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ev-badge.live { background: #ecfdf3; color: #067647; }
+.ev-badge.spot_checked { background: #eff8ff; color: #175cd3; }
+.ev-badge.other { background: var(--panel); color: var(--sub); }
+
 /* ---------- trade-off chart ---------- */
 
 .tradeoff { width: 100%; height: auto; display: block; margin-top: 10px; }
